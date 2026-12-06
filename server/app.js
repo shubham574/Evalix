@@ -102,6 +102,11 @@ app.get('/api/health', (req, res) => {
   });
 });
 
+// Root: plain status so browsers and platform probes hitting `/` don't get a 404.
+app.get('/', (req, res) => {
+  res.status(200).json({ status: 'success', message: 'Evalix API', health: '/api/health' });
+});
+
 // Error Handler Middleware
 app.use(errorHandler);
 
