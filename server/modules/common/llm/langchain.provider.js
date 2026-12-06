@@ -58,7 +58,7 @@ const buildModelChain = ({ apiKey, model, fallbackModel, temperature, maxRetries
       model: name,
       apiKey,
       temperature,
-      maxOutputTokens: 8192,
+      maxOutputTokens: env.LLM_MAX_OUTPUT_TOKENS,
       json: true,
       maxRetries,
     });
@@ -98,7 +98,7 @@ const buildModelChain = ({ apiKey, model, fallbackModel, temperature, maxRetries
           apiKey: env.ANTHROPIC_API_KEY,
           temperature,
           maxRetries,
-          maxTokens: 8192,
+          maxTokens: env.LLM_MAX_OUTPUT_TOKENS,
         }),
       });
     }
@@ -165,6 +165,14 @@ class LangChainStructuredProvider {
         }
       );
 
+      const finishReason = message?.response_metadata?.finishReason;
+      if (finishReason === 'MAX_TOKENS') {
+        // Truncated output can never parse; say so instead of the generic "invalid JSON".
+        throw new LlmProviderError(
+          `Model output truncated at the output token limit (LLM_MAX_OUTPUT_TOKENS=${env.LLM_MAX_OUTPUT_TOKENS})`,
+          'INVALID_JSON'
+        );
+      }
       const data = parseJsonText(messageText(message));
       const used = message?.response_metadata?.model_name || modelName;
       const u = message?.usage_metadata;

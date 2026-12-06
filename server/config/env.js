@@ -85,6 +85,9 @@ module.exports = {
   LLM_FALLBACK_MODEL: process.env.LLM_FALLBACK_MODEL || '',
   LLM_MAX_RETRIES:
     process.env.LLM_MAX_RETRIES !== undefined ? Number(process.env.LLM_MAX_RETRIES) : 2,
+  // Output budget per structured-JSON call. Gemini 3.x thinking tokens count against it, so a low
+  // cap truncates long JSON (e.g. a full resume extraction) mid-object.
+  LLM_MAX_OUTPUT_TOKENS: Number(process.env.LLM_MAX_OUTPUT_TOKENS) || 32768,
   // Optional cross-provider fallbacks (also need `npm i @langchain/openai` / `@langchain/anthropic`).
   OPENAI_API_KEY: process.env.OPENAI_API_KEY || '',
   LLM_FALLBACK_OPENAI_MODEL: process.env.LLM_FALLBACK_OPENAI_MODEL || '',

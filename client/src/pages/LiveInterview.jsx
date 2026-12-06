@@ -1252,10 +1252,13 @@ const LiveInterview = () => {
       await pollUntil(
         () => evalixV1.getExtractionStatus(intakeId),
         (s) => {
+          // A document job in a terminal failure state never completes: fail now instead of
+          // polling until the timeout (the run itself only says PARTIALLY_COMPLETED).
+          const DOC_FAILED = ['FAILED', 'BLOCKED_SECURITY_SCAN', 'REJECTED', 'NEEDS_OCR'];
           if (
             ['FAILED', 'NEEDS_REVIEW'].includes(s?.status) ||
-            ['BLOCKED_SECURITY_SCAN', 'REJECTED', 'NEEDS_OCR'].includes(s?.resume?.status) ||
-            ['BLOCKED_SECURITY_SCAN', 'REJECTED', 'NEEDS_OCR'].includes(s?.jobDescription?.status)
+            DOC_FAILED.includes(s?.resume?.status) ||
+            DOC_FAILED.includes(s?.jobDescription?.status)
           ) {
             throw new Error(
               s?.resume?.lastErrorCode || s?.jobDescription?.lastErrorCode || 'Document extraction failed.'
