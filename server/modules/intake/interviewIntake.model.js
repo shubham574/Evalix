@@ -1,7 +1,10 @@
 const mongoose = require('mongoose');
 
 const INTAKE_STATUSES = ['DRAFT', 'READY_FOR_ANALYSIS', 'ANALYSIS_PENDING', 'COMPLETED', 'ARCHIVED'];
-const INTERVIEW_TYPES = ['TECHNICAL', 'BEHAVIORAL', 'SYSTEM_DESIGN', 'MIXED'];
+const {
+  INTERVIEW_TYPE_VALUES: INTERVIEW_TYPES,
+  interviewTypeMongooseField,
+} = require('../common/domain/interview-types');
 const INTERVIEW_DIFFICULTIES = ['EASY', 'MEDIUM', 'HARD', 'ADAPTIVE'];
 
 const InterviewIntakeSchema = new mongoose.Schema(
@@ -28,11 +31,7 @@ const InterviewIntakeSchema = new mongoose.Schema(
       default: null,
     },
     interviewPreferences: {
-      interviewType: {
-        type: String,
-        enum: INTERVIEW_TYPES,
-        default: 'MIXED',
-      },
+      interviewType: interviewTypeMongooseField(),
       durationMinutes: {
         type: Number,
         min: 15,

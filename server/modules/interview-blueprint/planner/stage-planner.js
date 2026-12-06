@@ -1,4 +1,9 @@
-const { classifyRoleFamily } = require('../templates/interview-template.registry');
+const {
+  classifyRoleFamily,
+  resolveInterviewTypeTemplate,
+  systemDesignTemplate,
+} = require('../templates/interview-template.registry');
+const { DEFAULT_INTERVIEW_TYPE } = require('../../common/domain/interview-types');
 
 const STAGE_LABELS = {
   INTRODUCTION: { name: 'Introduction & Expectations', objective: 'Establish rapport and align on interview structure.' },
@@ -11,6 +16,19 @@ const STAGE_LABELS = {
   BEHAVIOURAL_ASSESSMENT: { name: 'Behavioural & Collaboration', objective: 'Assess collaboration, ownership, and problem-solving under pressure.' },
   CANDIDATE_QUESTIONS: { name: 'Candidate Questions', objective: 'Reserve time for candidate questions about the role and team.' },
   CLOSING: { name: 'Closing', objective: 'Wrap up the interview and outline next steps.' },
+  ...systemDesignTemplate.SYSTEM_DESIGN_STAGE_LABELS,
+};
+
+const competencyBelongsToStage = (competency, stageType) => {
+  // Design competencies declare their stages explicitly.
+  if (Array.isArray(competency.designStageTypes) && competency.designStageTypes.length > 0) {
+    return competency.designStageTypes.includes(stageType);
+  }
+  if (stageType === 'BEHAVIOURAL_ASSESSMENT') return competency.category === 'BEHAVIOURAL';
+  if (['TECHNICAL_ASSESSMENT', 'ROLE_SPECIFIC_ASSESSMENT', 'PRACTICAL_ASSESSMENT', 'SCENARIO_ASSESSMENT'].includes(stageType)) {
+    return competency.category !== 'BEHAVIOURAL';
+  }
+  return false;
 };
 
 /**
@@ -18,38 +36,21 @@ const STAGE_LABELS = {
  */
 const planStages = ({
   targetRole,
-  interviewType = 'MIXED',
+  interviewType = DEFAULT_INTERVIEW_TYPE,
   durationMinutes = 45,
   competencies = [],
 }) => {
   const totalDurationSeconds = Math.max(15, Number(durationMinutes) || 45) * 60;
   const roleRule = classifyRoleFamily(targetRole);
-  let weights = { ...roleRule.stageWeights };
+  // interviewType is expected to be canonical (resolved by the orchestrator).
+  const typeTemplate = resolveInterviewTypeTemplate(interviewType);
+  const weights = { ...(typeTemplate.stageWeights || roleRule.stageWeights) };
 
-  if (interviewType === 'BEHAVIOURAL') {
-    weights = {
-      INTRODUCTION: 0.08,
-      BACKGROUND: 0.22,
-      BEHAVIOURAL_ASSESSMENT: 0.42,
-      SCENARIO_ASSESSMENT: 0.18,
-      CANDIDATE_QUESTIONS: 0.06,
-      CLOSING: 0.04,
-    };
-  } else if (interviewType === 'TECHNICAL') {
-    weights = {
-      INTRODUCTION: 0.07,
-      PROJECT_DEEP_DIVE: 0.25,
-      TECHNICAL_ASSESSMENT: 0.34,
-      PRACTICAL_ASSESSMENT: 0.24,
-      CANDIDATE_QUESTIONS: 0.06,
-      CLOSING: 0.04,
-    };
-  }
-
-  // For 15-minute interviews, omit practical/scenario heavy stage to keep realistic question budgets
+  // For 15-minute interviews, omit the heaviest optional stages to keep realistic question budgets
   if (durationMinutes <= 15) {
-    delete weights.PRACTICAL_ASSESSMENT;
-    delete weights.SCENARIO_ASSESSMENT;
+    for (const stageType of typeTemplate.shortInterviewOmittedStages || []) {
+      delete weights[stageType];
+    }
   }
 
   const stageTypes = Object.keys(weights);
@@ -65,13 +66,7 @@ const planStages = ({
 
     const meta = STAGE_LABELS[stageType] || { name: stageType, objective: stageType };
     const reqComps = competencies
-      .filter((c) => {
-        if (stageType === 'BEHAVIOURAL_ASSESSMENT') return c.category === 'BEHAVIOURAL';
-        if (['TECHNICAL_ASSESSMENT', 'ROLE_SPECIFIC_ASSESSMENT', 'PRACTICAL_ASSESSMENT', 'SCENARIO_ASSESSMENT'].includes(stageType)) {
-          return c.category !== 'BEHAVIOURAL';
-        }
-        return false;
-      })
+      .filter((c) => competencyBelongsToStage(c, stageType))
       .map((c) => c.competencyId);
 
     return {
@@ -93,6 +88,7 @@ const planStages = ({
   });
 
   return {
+    templateId: typeTemplate.templateId,
     roleFamily: roleRule.family,
     practicalMode: roleRule.practicalMode,
     totalDurationSeconds,

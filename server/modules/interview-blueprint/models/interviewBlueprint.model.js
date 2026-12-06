@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { interviewTypeMongooseField } = require('../../common/domain/interview-types');
 
 const BLUEPRINT_STATUSES = [
   'QUEUED',
@@ -51,12 +52,9 @@ const InterviewBlueprintSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
-    interviewType: {
-      type: String,
-      required: true,
-      enum: ['TECHNICAL', 'BEHAVIOURAL', 'MIXED', 'ROLE_SPECIFIC'],
-      default: 'MIXED',
-    },
+    // Canonical values from common/domain/interview-types; legacy 'BEHAVIOURAL' stays readable,
+    // new writes are normalised by the setter.
+    interviewType: interviewTypeMongooseField({ required: true }),
     targetRole: {
       type: String,
       required: true,

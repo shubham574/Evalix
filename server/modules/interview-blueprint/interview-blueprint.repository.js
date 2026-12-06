@@ -1,3 +1,4 @@
+const { interviewTypeQueryValues } = require('../common/domain/interview-types');
 const { InterviewBlueprint } = require('./models/interviewBlueprint.model');
 
 const findLatestReadyOrReviewByIntakeAndUser = async (intakeId, userId) =>
@@ -29,7 +30,8 @@ const findReusableBlueprint = async ({
     intakeId,
     userId,
     candidateAnalysisId,
-    interviewType,
+    // Match legacy spellings too (e.g. BEHAVIOURAL) so pre-migration blueprints stay reusable.
+    interviewType: { $in: interviewTypeQueryValues(interviewType) },
     totalDurationSeconds,
     status: { $in: ['READY', 'NEEDS_REVIEW'] },
   })

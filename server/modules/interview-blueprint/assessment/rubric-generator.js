@@ -1,6 +1,59 @@
 const { EvaluationRubricSchema } = require('./rubric.schema');
+const { getDesignArea } = require('../templates/system-design.template');
 
-const RUBRIC_VERSION = '1.0';
+const RUBRIC_VERSION = '1.1';
+
+/**
+ * System design rubric: descriptors are written about design reasoning for the specific
+ * area (requirements, estimation, APIs, data, scaling ...), not generic concept recall.
+ */
+const buildSystemDesignDescriptors = (areaLabel) => {
+  const area = areaLabel.toLowerCase();
+  return [
+    {
+      rating: 1,
+      label: 'Insufficient Evidence',
+      descriptor: `No workable approach to ${area}; jumps to tools or components without reasoning about the problem.`,
+    },
+    {
+      rating: 2,
+      label: 'Limited Design Reasoning',
+      descriptor: `Partial ${area} with unstated assumptions or choices that do not follow from the requirements.`,
+    },
+    {
+      rating: 3,
+      label: 'Meets Expected Standard',
+      descriptor: `Sound ${area} with explicit assumptions and choices justified against the requirements.`,
+    },
+    {
+      rating: 4,
+      label: 'Strong Design Reasoning',
+      descriptor: `Thorough ${area} that weighs alternatives, names trade-offs and anticipates failure or growth.`,
+    },
+    {
+      rating: 5,
+      label: 'Excellent Design Judgment',
+      descriptor: `Expert ${area}: quantified reasoning, clear trade-offs, failure modes and an evolution path tied to requirements.`,
+    },
+  ];
+};
+
+const buildSystemDesignRubric = (q, compName) => {
+  const areas = [q.designArea, ...(q.foldedDesignAreas || [])].map(getDesignArea).filter(Boolean);
+  const primary = areas[0];
+  return {
+    rubricId: q.evaluationRubricId,
+    competencyId: q.competencyIds[0],
+    questionId: q.questionId,
+    ratingScale: '1-5',
+    ratingDescriptors: buildSystemDesignDescriptors(primary.label),
+    expectedEvidence: q.expectedEvidence,
+    criticalMisconceptions: areas.flatMap((a) => a.criticalMisconceptions),
+    evaluationNotes: `System design (${areas.map((a) => a.label).join(', ')}) for ${compName}: evaluate the reasoning process — clarified assumptions, justified choices and trade-offs — not recall of specific technologies. There is no single correct architecture.`,
+    partialCreditGuidance: `Award partial credit (rating 2-3) for a coherent approach with sound intuition even if some ${primary.label.toLowerCase()} details are missing or simplified.`,
+    rubricVersion: RUBRIC_VERSION,
+  };
+};
 
 const buildFivePointDescriptors = (competencyName, expectedEvidence = []) => {
   const focus = expectedEvidence[0] || `core ${competencyName} principles`;
@@ -39,6 +92,10 @@ const generateRubricsForQuestions = ({ questions = [], competencies = [] }) => {
   return questions.map((q) => {
     const comp = compById.get(q.competencyIds[0]);
     const compName = comp?.name || q.competencyIds[0];
+
+    if (q.questionType === 'SYSTEM_DESIGN' && getDesignArea(q.designArea)) {
+      return EvaluationRubricSchema.parse(buildSystemDesignRubric(q, compName));
+    }
 
     const rubric = {
       rubricId: q.evaluationRubricId,

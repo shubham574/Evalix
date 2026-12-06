@@ -7,11 +7,12 @@ const AppError = require('../common/errors/AppError');
 const { protect } = require('../../middleware/auth');
 const { validate, validateObjectIdParam } = require('../common/validators/validate');
 const controller = require('./interview-blueprint.controller');
+const { interviewTypeSchema } = require('../common/domain/interview-types');
 
 const generateConfigSchema = z.preprocess(
   (val) => (val && typeof val === 'object' ? val : {}),
   z.object({
-    interviewType: z.enum(['TECHNICAL', 'BEHAVIOURAL', 'MIXED', 'ROLE_SPECIFIC']).optional(),
+    interviewType: interviewTypeSchema.optional(),
     durationMinutes: z.number().int().min(15).max(120).optional(),
     reason: z.string().trim().max(500).optional(),
   })

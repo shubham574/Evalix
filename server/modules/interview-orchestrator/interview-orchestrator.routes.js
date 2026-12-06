@@ -8,6 +8,7 @@ const AppError = require('../common/errors/AppError');
 const { protect } = require('../../middleware/auth');
 const { validate, validateObjectIdParam } = require('../common/validators/validate');
 const controller = require('./interview-orchestrator.controller');
+const liveController = require('./voice/gemini-live/gemini-live.controller');
 
 const uploadAudio = multer({
   storage: multer.memoryStorage(),
@@ -81,6 +82,8 @@ const continueSchema = optionalObject({
 
 const startSessionSchema = optionalObject({
   consentGranted: z.boolean().optional(),
+  // GEMINI_LIVE skips server TTS for the opening (Gemini speaks natively).
+  voiceMode: z.enum(['LEGACY', 'GEMINI_LIVE']).optional(),
 });
 
 const pauseSessionSchema = optionalObject({
@@ -96,14 +99,76 @@ const submitTurnSchema = z.object({
   idempotencyKey: z.string().trim().min(1).max(200),
   transcriptText: z.string().max(8000).optional(),
   transcriptStatus: z.enum(['PARTIAL', 'FINAL', 'CONFIRMED']).optional(),
-  confidence: z.number().min(0).max(1).optional(),
-  expectedStateVersion: z.number().int().min(0).optional(),
+  // Multipart (audio) bodies send numbers as strings, so coerce.
+  confidence: z.coerce.number().min(0).max(1).optional(),
+  expectedStateVersion: z.coerce.number().int().min(0).optional(),
 });
 
 const interruptSchema = optionalObject({
   turnNumber: z.number().int().min(1).optional(),
   interruptedAtMs: z.number().int().min(0).optional(),
   reason: z.string().trim().max(200).optional(),
+});
+
+const userRateLimiter = ({ windowMs, limit, code, message }) =>
+  rateLimit({
+    windowMs,
+    limit,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) =>
+      req.auth?.userId ? `user:${req.auth.userId}` : rateLimit.ipKeyGenerator(req.ip),
+    handler: (_req, res) => {
+      res.status(429).json({ success: false, code, message });
+    },
+  });
+
+// Ephemeral Live tokens cost money and grant model access: tightly limited per user.
+const liveTokenRateLimiter = userRateLimiter({
+  windowMs: env.GEMINI_LIVE_TOKEN_RATE_WINDOW_MS,
+  limit: () => env.GEMINI_LIVE_TOKEN_RATE_MAX,
+  code: 'LIVE_TOKEN_RATE_LIMIT',
+  message: 'Too many Live voice connection attempts. Please wait a moment.',
+});
+
+const liveToolRateLimiter = userRateLimiter({
+  windowMs: 60 * 1000,
+  limit: () => env.GEMINI_LIVE_TOOL_RATE_MAX_PER_MINUTE,
+  code: 'LIVE_TOOL_RATE_LIMIT',
+  message: 'Too many Live interview actions. Please slow down.',
+});
+
+const liveTurnRateLimiter = userRateLimiter({
+  windowMs: 60 * 1000,
+  limit: () => env.GEMINI_LIVE_TOOL_RATE_MAX_PER_MINUTE * 2,
+  code: 'LIVE_TURN_RATE_LIMIT',
+  message: 'Too many transcript updates. Please slow down.',
+});
+
+const liveTokenSchema = optionalObject({
+  consentGranted: z.boolean().optional(),
+  reconnect: z.boolean().optional(),
+});
+
+// Shape only: the tool name allowlist and per-tool argument schemas are enforced in the service.
+const liveToolSchema = z.object({
+  callId: z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9_.:-]+$/),
+  name: z.string().trim().min(1).max(64),
+  args: z.record(z.string(), z.unknown()).optional(),
+});
+
+const liveTurnSchema = z.object({
+  idempotencyKey: z.string().trim().min(1).max(200),
+  speaker: z.enum(['CANDIDATE', 'AI']),
+  text: z.string().max(10000),
+  interrupted: z.boolean().optional(),
+  startedAt: z.iso.datetime().optional(),
+  endedAt: z.iso.datetime().optional(),
+});
+
+const voiceProviderSchema = z.object({
+  voiceProvider: z.literal('LEGACY'),
+  reason: z.string().trim().max(100).optional(),
 });
 
 // 1. Intake-scoped session creation
@@ -169,6 +234,31 @@ candidateSessionRouter.post(
   '/:sessionId/continue',
   validate(continueSchema),
   controller.continuePracticeQuestion
+);
+// Gemini Live voice (feature-flagged; availability enforced in the service)
+candidateSessionRouter.get('/:sessionId/voice-config', liveController.getVoiceConfig);
+candidateSessionRouter.post(
+  '/:sessionId/live-token',
+  liveTokenRateLimiter,
+  validate(liveTokenSchema),
+  liveController.issueLiveToken
+);
+candidateSessionRouter.post(
+  '/:sessionId/live-tools',
+  liveToolRateLimiter,
+  validate(liveToolSchema),
+  liveController.executeLiveTool
+);
+candidateSessionRouter.post(
+  '/:sessionId/live-turns',
+  liveTurnRateLimiter,
+  validate(liveTurnSchema),
+  liveController.persistLiveTurn
+);
+candidateSessionRouter.post(
+  '/:sessionId/voice-provider',
+  validate(voiceProviderSchema),
+  liveController.changeVoiceProvider
 );
 candidateSessionRouter.get('/:sessionId', controller.getSession);
 candidateSessionRouter.get('/:sessionId/transcript', controller.getTranscript);

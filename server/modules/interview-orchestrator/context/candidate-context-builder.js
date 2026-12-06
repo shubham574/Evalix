@@ -186,6 +186,20 @@ const getRelevantContextForQuestion = (candidateContext, currentQuestion, curren
     };
   }
 
+  // System Design Stage (must precede the generic fallbacks: SYSTEM_DESIGN_* stages
+  // previously fell through to the behavioural context)
+  if (stageType.startsWith('SYSTEM_DESIGN') || questionType === 'SYSTEM_DESIGN') {
+    return {
+      contextType: 'SYSTEM_DESIGN',
+      targetRole: candidateContext.targetRole,
+      designArea: currentQuestion?.designArea || null,
+      candidateVerifiedSkills: candidateContext.verifiedSkills.map((s) => s.name),
+      jobRequirements: candidateContext.jobRequirements.slice(0, 10).map((r) => `${r.name} (${r.requirementType})`),
+      instruction:
+        'This is a system design discussion about ONE design problem. Let the candidate drive the design; probe assumptions, numbers, failure modes and trade-offs for the current design area. Do not provide the architecture or name a "correct" answer. Do not insist on specific vendor technologies.',
+    };
+  }
+
   // Technical Assessment Stage
   if (stageType.includes('TECHNICAL') || questionType.includes('TECHNICAL')) {
     const relevantSkills = candidateContext.verifiedSkills.map((s) => s.name);

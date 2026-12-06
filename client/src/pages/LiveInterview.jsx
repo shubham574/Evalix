@@ -10,6 +10,7 @@ import {
 } from 'react-icons/fi';
 import { useAuth, useUser } from '@clerk/clerk-react';
 import toast from 'react-hot-toast';
+import GeminiLiveArena from '../components/interview/live/GeminiLiveArena';
 import LottieComponent from 'lottie-react';
 const Lottie = LottieComponent.default || LottieComponent;
 import interviewLoader from '../assets/interviewLoader.json';
@@ -24,7 +25,7 @@ import { EvalixOrb, EvalixStarburst } from '../components/ui/EvalixOrb';
 import api from '../api/axios';
 import { API } from '../api/endpoints';
 import { evalixV1 } from '../api/evalixV1';
-import { MOCK_QUESTION_COUNTS } from '../utils/constants';
+import { MOCK_QUESTION_COUNTS, INTERVIEW_TYPES, DEFAULT_INTERVIEW_TYPE } from '../utils/constants';
 import { getGradeColor } from '../utils/helpers';
 
 // Build a minimal text PDF from pasted text (server accepts only PDF/DOCX uploads).
@@ -710,6 +711,8 @@ const LiveInterview = () => {
   const [jobDescription, setJobDescription] = useState(location.state?.skills || '');
   const [totalQuestions, setTotalQuestions] = useState(5);
   const [difficulty, setDifficulty] = useState('medium');
+  const [interviewType, setInterviewType] = useState(DEFAULT_INTERVIEW_TYPE);
+  const [voiceEngine, setVoiceEngine] = useState('LEGACY'); // 'LEGACY' | 'GEMINI_LIVE' (beta, server-gated)
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [micStatus, setMicStatus] = useState('untested'); // 'untested' | 'testing' | 'ready' | 'denied'
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -1052,7 +1055,7 @@ const LiveInterview = () => {
 
   // ── Step 1: Shristi Opening Prompt Delivery (runs once per session)
   useEffect(() => {
-    if (screen === SCREEN.INTERVIEW && session && !smallTalkStartedRef.current) {
+    if (screen === SCREEN.INTERVIEW && session && session.voiceMode !== 'GEMINI_LIVE' && !smallTalkStartedRef.current) {
       smallTalkStartedRef.current = true;
       introFinishedRef.current = true;
       setIsSmallTalkPhase(false);
@@ -1129,9 +1132,23 @@ const LiveInterview = () => {
         ? { competencyId, maxQuestions: Number(totalQuestions) || 3 }
         : {}),
     });
-    const started = await evalixV1.startSession(created.sessionId, true);
+    // Gemini Live is a preference: the server decides availability (flag, allowlist, mode).
+    let voiceMode = 'LEGACY';
+    let liveDisclosure = null;
+    if (voiceEngine === 'GEMINI_LIVE') {
+      const voiceConfig = await evalixV1.getVoiceConfig(created.sessionId).catch(() => null);
+      if (voiceConfig?.liveAvailable) {
+        voiceMode = 'GEMINI_LIVE';
+        liveDisclosure = voiceConfig.disclosure;
+      } else {
+        toast('Live voice is not available for this session; using standard voice.');
+      }
+    }
+    const started = await evalixV1.startSession(created.sessionId, true, voiceMode);
     const activeSession = {
       ...started.session,
+      voiceMode,
+      liveDisclosure,
       openingPromptText: started.openingTurn?.spokenText || started.session?.activePrompt?.text,
     };
 
@@ -1201,7 +1218,7 @@ const LiveInterview = () => {
           jobDescription: jobDescription.trim(),
         },
         interviewPreferences: {
-          interviewType: 'MIXED',
+          interviewType,
           durationMinutes: Math.min(120, Math.max(15, Number(totalQuestions) * 5 || 25)),
           difficulty: String(difficulty || 'medium').toUpperCase(),
         },
@@ -1654,6 +1671,24 @@ const LiveInterview = () => {
   }
 
   // ─── Render: INTERVIEW (Phase 6 — 3-Zone Dark Interview Arena) ───────────────
+  if (screen === SCREEN.INTERVIEW && session && session.voiceMode === 'GEMINI_LIVE') {
+    return renderArenaContainer(
+      <GeminiLiveArena
+        session={session}
+        disclosure={session.liveDisclosure}
+        onCompleted={(sid) => handleComplete(sid)}
+        onFallback={(result) => {
+          toast('Switched to standard voice.');
+          setSession((prev) => ({
+            ...prev,
+            voiceMode: 'LEGACY',
+            ...(result?.activePrompt ? { openingPromptText: result.activePrompt.text } : {}),
+          }));
+        }}
+      />
+    );
+  }
+
   if (screen === SCREEN.INTERVIEW && session) {
     const v1TotalQuestions =
       session.totalQuestions || blueprint?.questionCount || Number(totalQuestions) || 5;
@@ -2286,6 +2321,59 @@ const LiveInterview = () => {
                     </button>
                   ))}
                 </div>
+              </div>
+            </div>
+
+            {/* Interview Type (canonical values shared with the server) */}
+            <div className="space-y-2">
+              <label className="text-xs font-display font-semibold uppercase tracking-wider text-text-secondary block">
+                6. Interview Type
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                {INTERVIEW_TYPES.map((t) => (
+                  <button
+                    key={t.value}
+                    type="button"
+                    aria-pressed={interviewType === t.value}
+                    onClick={() => setInterviewType(t.value)}
+                    className={`p-3 rounded-[12px] border text-center transition-all cursor-pointer flex flex-col items-center ${
+                      interviewType === t.value
+                        ? 'bg-[#151515] text-[#F8F5EF] border-[#151515]'
+                        : 'bg-bg-canvas border-border-subtle text-text-secondary hover:border-text-primary/40'
+                    }`}
+                  >
+                    <span className="text-xs font-display font-bold">{t.label}</span>
+                    <span className="text-[10px] font-mono opacity-75 mt-0.5">{t.sub}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-xs font-display font-semibold uppercase tracking-wider text-text-secondary block">
+                7. Voice Engine
+              </label>
+              <div className="grid grid-cols-2 gap-2.5">
+                {[
+                  { value: 'LEGACY', label: 'Standard', sub: 'Push-to-talk voice' },
+                  { value: 'GEMINI_LIVE', label: 'Gemini Live', sub: 'Real-time conversation · beta' },
+                ].map((v) => (
+                  <button
+                    key={v.value}
+                    type="button"
+                    aria-pressed={voiceEngine === v.value}
+                    disabled={v.value === 'GEMINI_LIVE' && practiceMode === 'GUIDED_PRACTICE'}
+                    onClick={() => setVoiceEngine(v.value)}
+                    className={`p-3 rounded-[12px] border text-center transition-all cursor-pointer flex flex-col items-center disabled:opacity-40 disabled:cursor-not-allowed ${
+                      voiceEngine === v.value
+                        ? 'bg-[#151515] text-[#F8F5EF] border-[#151515]'
+                        : 'bg-bg-canvas border-border-subtle text-text-secondary hover:border-text-primary/40'
+                    }`}
+                  >
+                    <span className="text-xs font-display font-bold">{v.label}</span>
+                    <span className="text-[10px] font-mono opacity-75 mt-0.5">{v.sub}</span>
+                  </button>
+                ))}
               </div>
             </div>
 

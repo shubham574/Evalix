@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { interviewTypeMongooseField } = require('../../common/domain/interview-types');
 
 const stageProgressSchema = new mongoose.Schema(
   {
@@ -65,7 +66,7 @@ const interviewSessionSchema = new mongoose.Schema(
     },
     candidateAnalysisId: {
       type: mongoose.Schema.Types.ObjectId,
-      ref: 'CandidateAnalysis',
+      ref: 'CandidateJobAnalysis',
       required: true,
     },
     blueprintId: {
@@ -82,10 +83,7 @@ const interviewSessionSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
-    interviewType: {
-      type: String,
-      required: true,
-    },
+    interviewType: interviewTypeMongooseField({ required: true, defaultValue: undefined }),
     practiceMode: {
       type: String,
       enum: ['REALISTIC_MOCK', 'GUIDED_PRACTICE', 'FOCUSED_SKILL_PRACTICE'],
@@ -117,6 +115,35 @@ const interviewSessionSchema = new mongoose.Schema(
     stateVersion: {
       type: Number,
       default: 0,
+    },
+    // Short-lived per-session processing lock: at most one turn is processed at a time.
+    // Released when the turn commits or fails; expires automatically if a process dies.
+    turnLock: {
+      key: { type: String, default: null },
+      acquiredAt: { type: Date, default: null },
+      expiresAt: { type: Date, default: null },
+    },
+    // Voice pipeline that owns candidate turns for this session. The legacy
+    // (STT -> planner -> TTS) and Gemini Live paths are mutually exclusive per session:
+    // a session may switch LEGACY -> GEMINI_LIVE only before any candidate turn exists,
+    // and GEMINI_LIVE -> LEGACY only as an explicit one-way fallback.
+    voiceProvider: {
+      type: String,
+      enum: ['LEGACY', 'GEMINI_LIVE'],
+      default: 'LEGACY',
+    },
+    liveVoice: {
+      // Explicit disclosure consent that interview audio is processed by Google Gemini.
+      consentAt: { type: Date, default: null },
+      model: { type: String, default: null },
+      tokensIssued: { type: Number, default: 0 },
+      lastTokenIssuedAt: { type: Date, default: null },
+      fallbackAt: { type: Date, default: null },
+      fallbackReason: { type: String, default: null },
+      // Classification for the next AI transcript turn, set by the last approved Live tool
+      // (e.g. FOLLOW_UP after request_follow_up). Consumed when that AI turn is persisted.
+      pendingAiTurn: { type: mongoose.Schema.Types.Mixed, default: null },
+      completionPending: { type: Boolean, default: false },
     },
     consentRequired: {
       type: Boolean,

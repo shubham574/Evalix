@@ -1,4 +1,7 @@
-const TEMPLATE_REGISTRY_VERSION = '1.0.0';
+const { INTERVIEW_TYPES } = require('../../common/domain/interview-types');
+const systemDesignTemplate = require('./system-design.template');
+
+const TEMPLATE_REGISTRY_VERSION = '1.1.0';
 
 const ROLE_FAMILIES = [
   'SOFTWARE_ENGINEERING',
@@ -137,8 +140,67 @@ const resolveTargetDifficulty = (seniorityLevel = 'MID') => {
   return 'INTERMEDIATE';
 };
 
+/**
+ * Interview-type templates. A type with stageWeights overrides the role-family weights;
+ * MIXED and ROLE_SPECIFIC use the role-family template (role-aware stage mix).
+ * Keyed by canonical interview type only.
+ */
+const INTERVIEW_TYPE_TEMPLATES = Object.freeze({
+  [INTERVIEW_TYPES.TECHNICAL]: {
+    templateId: 'TECHNICAL_V1',
+    stageWeights: {
+      INTRODUCTION: 0.07,
+      PROJECT_DEEP_DIVE: 0.25,
+      TECHNICAL_ASSESSMENT: 0.34,
+      PRACTICAL_ASSESSMENT: 0.24,
+      CANDIDATE_QUESTIONS: 0.06,
+      CLOSING: 0.04,
+    },
+    shortInterviewOmittedStages: ['PRACTICAL_ASSESSMENT', 'SCENARIO_ASSESSMENT'],
+  },
+  [INTERVIEW_TYPES.BEHAVIORAL]: {
+    templateId: 'BEHAVIORAL_V1',
+    stageWeights: {
+      INTRODUCTION: 0.08,
+      BACKGROUND: 0.22,
+      BEHAVIOURAL_ASSESSMENT: 0.42,
+      SCENARIO_ASSESSMENT: 0.18,
+      CANDIDATE_QUESTIONS: 0.06,
+      CLOSING: 0.04,
+    },
+    shortInterviewOmittedStages: ['PRACTICAL_ASSESSMENT', 'SCENARIO_ASSESSMENT'],
+  },
+  [INTERVIEW_TYPES.SYSTEM_DESIGN]: {
+    templateId: `SYSTEM_DESIGN_V${systemDesignTemplate.SYSTEM_DESIGN_TEMPLATE_VERSION}`,
+    stageWeights: systemDesignTemplate.SYSTEM_DESIGN_STAGE_WEIGHTS,
+    // Keep all three design phases in short interviews; drop the project walkthrough instead.
+    shortInterviewOmittedStages: ['PROJECT_DEEP_DIVE'],
+  },
+  [INTERVIEW_TYPES.MIXED]: {
+    templateId: 'ROLE_FAMILY_MIXED_V1',
+    stageWeights: null,
+    shortInterviewOmittedStages: ['PRACTICAL_ASSESSMENT', 'SCENARIO_ASSESSMENT'],
+  },
+  [INTERVIEW_TYPES.ROLE_SPECIFIC]: {
+    templateId: 'ROLE_FAMILY_SPECIFIC_V1',
+    stageWeights: null,
+    shortInterviewOmittedStages: ['PRACTICAL_ASSESSMENT', 'SCENARIO_ASSESSMENT'],
+  },
+});
+
+const resolveInterviewTypeTemplate = (interviewType) => {
+  const template = INTERVIEW_TYPE_TEMPLATES[interviewType];
+  if (!template) {
+    throw new Error(`No interview template registered for interview type '${interviewType}'`);
+  }
+  return template;
+};
+
 module.exports = {
   TEMPLATE_REGISTRY_VERSION,
+  INTERVIEW_TYPE_TEMPLATES,
+  resolveInterviewTypeTemplate,
+  systemDesignTemplate,
   ROLE_FAMILIES,
   classifyRoleFamily,
   resolveTargetDifficulty,
