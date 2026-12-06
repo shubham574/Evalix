@@ -23,6 +23,7 @@ const {
   initializeStageProgress,
   getCurrentStage,
   getNextStage,
+  advanceStage,
   isOpeningOrGreetingStage,
 } = require('./stage-manager');
 const {
@@ -504,10 +505,22 @@ const createInterviewRuntimeService = ({
     const internalBlueprint = getEffectiveBlueprintForSession(session, rawInternalBlueprint);
     const now = new Date();
 
-    const currentStage = getCurrentStage(session);
-    const firstQuestion = currentStage
+    let currentStage = getCurrentStage(session);
+    let firstQuestion = currentStage
       ? getNextUnaskedQuestion(session, internalBlueprint, currentStage.stageId)
       : internalBlueprint.questionPlan?.[0] || null;
+
+    // Guided practice works question by question (/attempts, /hint, /continue) and has no
+    // conversational turn to leave an introduction stage, so a question-less first stage
+    // (e.g. INTRODUCTION) would leave it with no current question forever. Skip such stages.
+    if (session.practiceMode === 'GUIDED_PRACTICE') {
+      while (!firstQuestion && currentStage) {
+        const { nextStage } = advanceStage(session, now);
+        if (!nextStage) break;
+        currentStage = nextStage;
+        firstQuestion = getNextUnaskedQuestion(session, internalBlueprint, currentStage.stageId);
+      }
+    }
 
     let openingText = `Welcome to your ${session.targetRole} interview! Please take a comfortable breath — there is zero rush today. Let's begin with our opening: `;
     let turnType = 'OPENING';
@@ -588,6 +601,8 @@ const createInterviewRuntimeService = ({
             stateVersion: session.stateVersion,
             askedQuestionIds: session.askedQuestionIds,
             coveredCompetencyIds: session.coveredCompetencyIds,
+            currentStageId: session.currentStageId,
+            currentStageIndex: session.currentStageIndex,
             currentQuestionId: session.currentQuestionId,
             currentQuestionIndex: session.currentQuestionIndex,
             currentFollowUpCount: session.currentFollowUpCount,
