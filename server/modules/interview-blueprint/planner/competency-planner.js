@@ -1,6 +1,9 @@
 const crypto = require('crypto');
 
-const COMPETENCY_PLANNER_VERSION = '1.0.0';
+const { INTERVIEW_TYPES, DEFAULT_INTERVIEW_TYPE } = require('../../common/domain/interview-types');
+const { SYSTEM_DESIGN_COMPETENCIES } = require('../templates/system-design.template');
+
+const COMPETENCY_PLANNER_VERSION = '1.1.0';
 
 const makeCompetencyId = (name) => {
   const slug = String(name || 'COMP')
@@ -26,20 +29,85 @@ const MAX_COMPETENCIES_BY_MINUTES = (minutes) => {
  * - Deduplicates overlapping requirements by normalizedName
  * - Tracks any requirements excluded due to duration budget
  */
+/**
+ * SYSTEM_DESIGN: the assessed competencies are the template's design competencies.
+ * JD requirements are attached to the design competency they relate to (keyword match);
+ * requirements a design interview cannot assess are reported as excluded, never silently dropped.
+ */
+const buildSystemDesignCompetencyPlan = ({ requirements = [], assessments = [], seniorityLevel = 'MID' }) => {
+  const assessmentByReqId = new Map(assessments.map((a) => [a.requirementId, a]));
+  const isSenior = ['SENIOR', 'LEAD', 'PRINCIPAL'].some((s) =>
+    String(seniorityLevel || '').toUpperCase().includes(s)
+  );
+
+  const attached = new Map(SYSTEM_DESIGN_COMPETENCIES.map((c) => [c.key, []]));
+  const excludedRequirements = [];
+
+  for (const req of requirements) {
+    const text = String(req.normalizedName || req.originalWording || '').toLowerCase();
+    if (!text) continue;
+    const match =
+      req.category === 'BEHAVIOURAL'
+        ? null
+        : SYSTEM_DESIGN_COMPETENCIES.find((c) => c.requirementKeywords.some((kw) => text.includes(kw)));
+    if (match) {
+      attached.get(match.key).push(req);
+    } else {
+      excludedRequirements.push({
+        name: req.normalizedName || req.originalWording,
+        requirementType: req.requirementType || 'MUST_HAVE',
+        sourceRequirementIds: [req.requirementId],
+        reason:
+          req.category === 'BEHAVIOURAL'
+            ? 'Behavioural requirement is not assessed in a SYSTEM_DESIGN interview (practise it with BEHAVIORAL or MIXED).'
+            : 'Requirement is outside the system design scope (practise it with TECHNICAL or MIXED).',
+      });
+    }
+  }
+
+  const competencies = SYSTEM_DESIGN_COMPETENCIES.map((c) => {
+    const reqs = attached.get(c.key);
+    const hasGap = reqs.some((r) => {
+      const ass = assessmentByReqId.get(r.requirementId);
+      return ass && (ass.assessment === 'NOT_EVIDENCED' || ass.verificationNeeded);
+    });
+    return {
+      competencyId: makeCompetencyId(c.name),
+      name: c.name,
+      category: 'SYSTEM_DESIGN',
+      requirementType: 'MUST_HAVE',
+      priority: 'HIGH',
+      assessmentDepth: isSenior || hasGap ? 'DEEP' : 'STANDARD',
+      sourceRequirementIds: reqs.map((r) => r.requirementId),
+      assessmentMethods: ['SYSTEM_DESIGN'],
+      hasEvidenceGap: hasGap,
+      designCompetencyKey: c.key,
+      designStageTypes: [...c.stageTypes],
+    };
+  });
+
+  return { competencies, excludedRequirements, plannerVersion: COMPETENCY_PLANNER_VERSION };
+};
+
 const buildCompetencyPlan = ({
   requirements = [],
   assessments = [],
   durationMinutes = 45,
-  interviewType = 'MIXED',
+  interviewType = DEFAULT_INTERVIEW_TYPE,
   seniorityLevel = 'MID',
 }) => {
+  if (interviewType === INTERVIEW_TYPES.SYSTEM_DESIGN) {
+    return buildSystemDesignCompetencyPlan({ requirements, assessments, seniorityLevel });
+  }
+
   const assessmentByReqId = new Map(assessments.map((a) => [a.requirementId, a]));
 
   // Deduplicate overlapping requirements by lowercase normalized name
   const grouped = new Map();
   for (const req of requirements) {
-    if (interviewType === 'BEHAVIOURAL' && req.category === 'TECHNICAL') continue;
-    if (interviewType === 'TECHNICAL' && req.category === 'BEHAVIOURAL') continue;
+    // interviewType is canonical; req.category is the Module 3 requirement category (British spelling).
+    if (interviewType === INTERVIEW_TYPES.BEHAVIORAL && req.category === 'TECHNICAL') continue;
+    if (interviewType === INTERVIEW_TYPES.TECHNICAL && req.category === 'BEHAVIOURAL') continue;
 
     const key = String(req.normalizedName || req.originalWording || '').toLowerCase().trim();
     if (!key) continue;

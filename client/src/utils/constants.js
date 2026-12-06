@@ -24,3 +24,13 @@ export const QUESTION_CATEGORIES = [
 ];
 
 export const MOCK_QUESTION_COUNTS = [5, 10, 20];
+
+// Canonical interview types — must match server/modules/common/domain/interview-types.js
+export const INTERVIEW_TYPES = [
+  { value: 'MIXED', label: 'Mixed', sub: 'Role-aware blend' },
+  { value: 'TECHNICAL', label: 'Technical', sub: 'Concepts & practical' },
+  { value: 'BEHAVIORAL', label: 'Behavioral', sub: 'STAR & ownership' },
+  { value: 'SYSTEM_DESIGN', label: 'System Design', sub: 'Architecture & scale' },
+  { value: 'ROLE_SPECIFIC', label: 'Role-Specific', sub: 'Domain competencies' },
+];
+export const DEFAULT_INTERVIEW_TYPE = 'MIXED';

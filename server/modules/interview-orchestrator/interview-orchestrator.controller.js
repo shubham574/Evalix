@@ -43,6 +43,7 @@ exports.startSession = asyncHandler(async (req, res) => {
     sessionId: req.params.sessionId,
     userId: req.auth.userId,
     consentGranted: req.body?.consentGranted === true,
+    skipTts: req.body?.voiceMode === 'GEMINI_LIVE',
   });
 
   res.status(200).json({
@@ -101,8 +102,23 @@ exports.endSession = asyncHandler(async (req, res) => {
   });
 });
 
+/**
+ * AbortSignal that fires if the client disconnects before the response is sent
+ * (e.g. candidate barged in and the browser cancelled the request). The runtime then
+ * aborts the in-flight LLM call and does not commit the stale turn.
+ */
+const clientDisconnectSignal = (res) => {
+  const controller = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) controller.abort(new Error('Client disconnected'));
+  });
+  return controller.signal;
+};
+
 exports.submitCandidateTurn = asyncHandler(async (req, res) => {
+  const signal = clientDisconnectSignal(res);
   const result = await activeRuntimeService.processTurn({
+    signal,
     sessionId: req.params.sessionId,
     userId: req.auth.userId,
     idempotencyKey: req.body.idempotencyKey,

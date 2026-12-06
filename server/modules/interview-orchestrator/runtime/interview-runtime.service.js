@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const mongoose = require('mongoose');
 const ApiError = require('../../../utils/ApiError');
+const AppError = require('../../common/errors/AppError');
 const env = require('../../../config/env');
 const { withTransaction } = require('../../common/db/transaction');
 const { InterviewIntake } = require('../../intake/interviewIntake.model');
@@ -22,15 +23,13 @@ const {
   initializeStageProgress,
   getCurrentStage,
   getNextStage,
-  advanceStage,
   isOpeningOrGreetingStage,
 } = require('./stage-manager');
 const {
+  getQuestionCompetencyId,
   findQuestionById,
   getNextUnaskedQuestion,
   markQuestionAsked,
-  markQuestionCompleted,
-  incrementFollowUpCount,
   getFollowUpPolicy,
 } = require('./question-manager');
 const {
@@ -52,12 +51,25 @@ const {
   updateSessionMemoryAfterTurn,
 } = require('../memory/memory.service');
 const { createInterviewerAgent } = require('../conversation/interviewer.agent');
+const {
+  resolveAdaptiveDecision,
+  computeAllowedActions,
+} = require('../adaptive/adaptive-engine');
 const { createSttAdapter } = require('../voice/stt.adapter');
 const { createTtsAdapter } = require('../voice/tts.adapter');
 const { recordTtsInterruption } = require('../voice/interruption-handler');
 const { CandidateJobAnalysis } = require('../../candidate-intelligence/analysis/candidateJobAnalysis.model');
 const { buildCandidateContext } = require('../context/candidate-context-builder');
 const { createAnswerClassifier } = require('../conversation/answer-classifier');
+const { startTimer } = require('../../common/observability/metrics');
+const { applyAdaptiveAction, progressionUpdateFields } = require('./state-transitions');
+const {
+  DEFAULT_INTERVIEW_TYPE,
+  requireCanonicalInterviewType,
+} = require('../../common/domain/interview-types');
+
+const ADVANCING_ACTIONS = new Set(['MOVE_NEXT_QUESTION', 'ADVANCE_STAGE', 'WRAP_UP_INTERVIEW']);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const { createTurnDecider } = require('./turn-decision.graph');
 
 const computeBlueprintChecksum = (bp) => {
@@ -115,9 +127,102 @@ const createInterviewRuntimeService = ({
   const interviewerAgent = createInterviewerAgent({ llmProvider });
   const sttAdapter = createSttAdapter({ sttProvider });
   const ttsAdapter = createTtsAdapter({ ttsProvider });
-  const classifier = answerClassifier || createAnswerClassifier({ llmProvider });
-  // classify -> interviewer agent -> adaptive policy, as a LangGraph StateGraph (or sequentially)
-  const turnDecider = createTurnDecider({ classifier, interviewerAgent, engine: turnEngine });
+  const classifier = { ...createAnswerClassifier(), ...(answerClassifier || {}) };
+
+  /**
+   * Per-session processing lock so concurrent turns can never interleave LLM work and
+   * state writes for the same session. Expires automatically (TURN_LOCK_MS) if a process dies.
+   */
+  const acquireTurnLock = async (sessionObjectId, key) => {
+    const now = new Date();
+    const res = await InterviewSession.updateOne(
+      {
+        _id: sessionObjectId,
+        $or: [
+          { 'turnLock.key': null },
+          { 'turnLock.key': { $exists: false } },
+          { 'turnLock.expiresAt': { $lt: now } },
+        ],
+      },
+      {
+        $set: {
+          turnLock: {
+            key,
+            acquiredAt: now,
+            expiresAt: new Date(now.getTime() + env.INTERVIEW_ORCHESTRATOR_TURN_LOCK_MS),
+          },
+        },
+      }
+    );
+    return res.modifiedCount === 1;
+  };
+
+  const releaseTurnLock = async (sessionObjectId, key) => {
+    await InterviewSession.updateOne(
+      { _id: sessionObjectId, 'turnLock.key': key },
+      { $set: { turnLock: { key: null, acquiredAt: null, expiresAt: null } } }
+    ).catch(() => {});
+  };
+
+  const buildReplay = async (sessionObjectId, candidateTurn) => {
+    const pairedAiTurn = await InterviewTurn.findOne({
+      sessionId: sessionObjectId,
+      turnNumber: candidateTurn.turnNumber + 1,
+      speaker: 'AI',
+    });
+    const latestSession = await InterviewSession.findById(sessionObjectId);
+    return {
+      idempotentReplay: true,
+      ignored: candidateTurn.processingStatus === 'IGNORED',
+      session: latestSession,
+      candidateTurn,
+      aiTurn: pairedAiTurn,
+      tts: null,
+    };
+  };
+
+  // Adapters that run the semantic pipeline inside the LangGraph turn graph
+  // (turn-decision.graph.js): classify -> (decide) -> resolve.
+  const PENDING_SEMANTIC_PLAN = 'PENDING_SEMANTIC_PLAN';
+  const semanticTurnClassifier = {
+    classifyAnswer: async ({ transcript, currentQuestion }) => {
+      // Explicit short commands (whole-utterance match only) are handled deterministically.
+      // Weak signals ("yes", "no", "hmm") depend on context and go to the semantic planner
+      // whenever a question is active.
+      const command = classifier.detectCommand(transcript);
+      if (command && (command.commandStrength === 'STRONG' || !currentQuestion)) return command;
+      return { intent: PENDING_SEMANTIC_PLAN, requiresClarification: false, command: command || null };
+    },
+  };
+  const semanticTurnAgent = {
+    decideNextTurn: async (turn) => {
+      const { classification } = turn;
+      if (classification?.intent !== PENDING_SEMANTIC_PLAN) {
+        return {
+          ok: false,
+          skipped: true,
+          fallbackUsed: false,
+          llmMetadata: { provider: 'none', skippedReason: 'EXPLICIT_COMMAND', promptVersion: interviewerAgent.PROMPT_VERSION },
+        };
+      }
+      // ONE structured semantic call: understanding + intent + action proposal + response.
+      const stopLlmTimer = startTimer('interview.turn.llm', { sessionId: turn.session?.sessionId });
+      const result = await interviewerAgent.planTurn({ ...turn, commandHint: classification.command?.intent || null });
+      stopLlmTimer({ outcome: result.ok ? 'ok' : 'fallback' });
+      return {
+        ...result,
+        // The graph's resolve step uses this in place of the placeholder classification.
+        classification: result.ok
+          ? classifier.planToClassification(result.plan)
+          : classification.command || classifier.heuristicFallbackClassify(turn.candidateTranscript),
+      };
+    },
+  };
+  const turnDecider = createTurnDecider({
+    classifier: semanticTurnClassifier,
+    interviewerAgent: semanticTurnAgent,
+    engine: turnEngine,
+  });
 
   const loadAuthorizedSession = async (sessionIdentifier, userId, { bypassOwnership = false } = {}) => {
     const session = await findSessionByIdentifier(sessionIdentifier);
@@ -264,6 +369,21 @@ const createInterviewRuntimeService = ({
     const firstStage = stageProgress[0] || null;
     const sessionId = `sess_${crypto.randomUUID()}`;
 
+    // Verified candidate background for persistent memory (best effort; never blocks creation).
+    let sessionCandidateContext = null;
+    try {
+      const analysisForMemory = blueprintDoc.candidateAnalysisId
+        ? await CandidateJobAnalysis.findById(blueprintDoc.candidateAnalysisId).lean()
+        : null;
+      sessionCandidateContext = buildCandidateContext({
+        session: { targetRole: intake.targetRole, seniorityLevel: intake.seniorityLevel },
+        internalBlueprint: effectiveBlueprint,
+        analysisDoc: analysisForMemory,
+      });
+    } catch (_) {
+      sessionCandidateContext = null;
+    }
+
     const createdSession = await withTransaction(async (dbSession) => {
       // Lock the blueprint for session immutability
       await InterviewBlueprint.updateOne(
@@ -281,7 +401,13 @@ const createInterviewRuntimeService = ({
         blueprintId: blueprintDoc._id,
         blueprintVersion: blueprintDoc.blueprintVersion,
         blueprintChecksum,
-        interviewType: effectiveBlueprint.interviewType || intake.interviewType || 'MIXED',
+        // Canonical type: legacy blueprint spellings (BEHAVIOURAL) are normalised; the intake
+        // preference is the fallback for blueprints created before the type was persisted.
+        interviewType: requireCanonicalInterviewType(
+          effectiveBlueprint.interviewType ||
+            intake.interviewPreferences?.interviewType ||
+            DEFAULT_INTERVIEW_TYPE
+        ),
         practiceMode,
         focusedCompetencyId,
         executionSnapshot,
@@ -302,7 +428,7 @@ const createInterviewRuntimeService = ({
         ? await InterviewSession.create([sessionDoc], { session: dbSession })
         : [await InterviewSession.create(sessionDoc)];
 
-      await initializeSessionMemory(session, effectiveBlueprint, dbSession);
+      await initializeSessionMemory(session, effectiveBlueprint, dbSession, { candidateContext: sessionCandidateContext });
 
       const events = [
         {
@@ -335,7 +461,7 @@ const createInterviewRuntimeService = ({
     return createdSession;
   };
 
-  const startSession = async ({ sessionId, userId, consentGranted = false }) => {
+  const startSession = async ({ sessionId, userId, consentGranted = false, skipTts = false }) => {
     const session = await loadAuthorizedSession(sessionId, userId);
 
     if (session.status === SESSION_STATUSES.IN_PROGRESS) {
@@ -403,7 +529,10 @@ const createInterviewRuntimeService = ({
       openingText += 'Could you briefly introduce yourself and share what excites you about this role?';
     }
 
-    const ttsResult = await ttsAdapter.synthesizeSpeech({ text: openingText });
+    // Gemini Live sessions speak natively; never synthesise (or bill) ElevenLabs audio for them.
+    const ttsResult = skipTts
+      ? { ok: true, skipped: true, metadata: { provider: 'gemini-live', skipped: true, reason: 'NATIVE_AUDIO_PROVIDER' } }
+      : await ttsAdapter.synthesizeSpeech({ text: openingText });
 
     // Apply in-memory state once, outside the transaction callback, so a transient-error
     // retry of the callback cannot double-apply it (e.g. stateVersion += 1 twice).
@@ -436,7 +565,7 @@ const createInterviewRuntimeService = ({
       turnNumber: 1,
       stageId: currentStage?.stageId || null,
       questionId: firstQuestion?.questionId || null,
-      competencyId: firstQuestion?.competencyId || null,
+      competencyId: getQuestionCompetencyId(firstQuestion),
       isFollowUp: false,
       text: openingText,
       startedAt: now,
@@ -483,7 +612,7 @@ const createInterviewRuntimeService = ({
         turnType,
         stageId: currentStage?.stageId || null,
         questionId: firstQuestion?.questionId || null,
-        competencyId: firstQuestion?.competencyId || null,
+        competencyId: getQuestionCompetencyId(firstQuestion),
         spokenText: openingText,
         transcriptStatus: 'NONE',
         processingStatus: ttsResult.ok ? 'COMPLETED' : 'TTS_FAILED',
@@ -502,7 +631,7 @@ const createInterviewRuntimeService = ({
           turnNumber: 1,
           speaker: 'AI',
           questionId: firstQuestion?.questionId || null,
-          competencyId: firstQuestion?.competencyId || null,
+          competencyId: getQuestionCompetencyId(firstQuestion),
           spokenText: openingText,
           isCoreQuestion: Boolean(firstQuestion),
         },
@@ -741,10 +870,12 @@ const createInterviewRuntimeService = ({
     confidence = null,
     bypassOwnership = false,
     expectedStateVersion = null,
+    signal = undefined,
   }) => {
     if (!idempotencyKey || typeof idempotencyKey !== 'string') {
       throw new ApiError(400, 'idempotencyKey is required for turn submission');
     }
+    const stopTotalTimer = startTimer('interview.turn.total');
 
     const session = await loadAuthorizedSession(sessionId, userId, { bypassOwnership });
 
@@ -789,6 +920,9 @@ const createInterviewRuntimeService = ({
       );
     }
 
+    // Live and legacy voice paths are mutually exclusive: never process an utterance twice.
+    assertLegacyVoiceProvider(session);
+
     if (
       expectedStateVersion !== null &&
       expectedStateVersion !== undefined &&
@@ -797,6 +931,83 @@ const createInterviewRuntimeService = ({
       throw new ApiError(409, 'Optimistic concurrency conflict: session stateVersion mismatch');
     }
 
+    // Acquire the per-session processing lock. A duplicate submission of the SAME turn waits
+    // for the in-flight one and replays it; a DIFFERENT concurrent turn is rejected (409).
+    const lockDeadline = Date.now() + env.INTERVIEW_ORCHESTRATOR_TURN_LOCK_MS;
+    let lockAcquired = await acquireTurnLock(session._id, idempotencyKey);
+    while (!lockAcquired) {
+      const inFlight = await InterviewSession.findById(session._id).select('turnLock').lean();
+      const holder = inFlight?.turnLock?.key || null;
+      if (holder && holder !== idempotencyKey) {
+        throw new ApiError(409, 'Another turn is already being processed for this session', 'TURN_IN_PROGRESS');
+      }
+      const finished = await InterviewTurn.findOne({ sessionId: session._id, idempotencyKey });
+      if (finished) {
+        return buildReplay(session._id, finished);
+      }
+      if (Date.now() > lockDeadline) {
+        throw new ApiError(409, 'Timed out waiting for in-flight turn', 'TURN_IN_PROGRESS');
+      }
+      await sleep(100);
+      lockAcquired = await acquireTurnLock(session._id, idempotencyKey);
+    }
+
+    try {
+      // Re-check after acquiring the lock: the same turn may have committed meanwhile.
+      const committed = await InterviewTurn.findOne({ sessionId: session._id, idempotencyKey });
+      if (committed) {
+        return buildReplay(session._id, committed);
+      }
+      const freshSession = await InterviewSession.findById(session._id);
+      if (!freshSession || !canAcceptTurn(freshSession.status)) {
+        throw new ApiError(409, `Session cannot accept turns while in status '${freshSession?.status}'`);
+      }
+      if (freshSession.stateVersion !== session.stateVersion) {
+        throw new ApiError(409, 'Optimistic concurrency conflict: session was modified concurrently');
+      }
+      const result = await executeLockedTurn({
+        session: freshSession,
+        idempotencyKey,
+        transcriptText,
+        audioBuffer,
+        mimeType,
+        filename,
+        transcriptStatus,
+        confidence,
+        signal,
+      });
+      stopTotalTimer({ sessionId: session.sessionId, outcome: 'ok', action: result?.aiTurn?.adaptiveDecision?.action });
+      return result;
+    } catch (err) {
+      stopTotalTimer({ sessionId: session.sessionId, outcome: 'error' });
+      throw err;
+    } finally {
+      await releaseTurnLock(session._id, idempotencyKey);
+    }
+  };
+
+  const assertLegacyVoiceProvider = (session) => {
+    if (session.voiceProvider === 'GEMINI_LIVE') {
+      throw new AppError(
+        409,
+        'This session is using the Gemini Live voice pipeline; switch the session back to the legacy voice provider before submitting turns',
+        'VOICE_PROVIDER_CONFLICT'
+      );
+    }
+  };
+
+  const executeLockedTurn = async ({
+    session,
+    idempotencyKey,
+    transcriptText,
+    audioBuffer,
+    mimeType,
+    filename,
+    transcriptStatus,
+    confidence,
+    signal,
+  }) => {
+    const stopSttTimer = startTimer('interview.turn.stt', { sessionId: session.sessionId });
     const sttResult = await sttAdapter.resolveCandidateInput({
       audioBuffer,
       mimeType,
@@ -805,6 +1016,7 @@ const createInterviewRuntimeService = ({
       transcriptStatus,
       confidence,
     });
+    stopSttTimer({ source: audioBuffer ? 'audio' : 'text' });
 
     // Partial STT transcripts must NEVER trigger LLM decisions or advance interview state
     if (sttResult.ignoredForDecision) {
@@ -928,6 +1140,7 @@ const createInterviewRuntimeService = ({
       };
     }
 
+    const stopContextTimer = startTimer('interview.turn.context', { sessionId: session.sessionId });
     const blueprintDoc = await InterviewBlueprint.findById(session.blueprintId);
     if (!blueprintDoc) {
       throw new ApiError(404, 'Interview blueprint not found');
@@ -956,8 +1169,26 @@ const createInterviewRuntimeService = ({
     }
     const candidateContext = buildCandidateContext({ session, internalBlueprint, analysisDoc });
 
-    // Per-turn decision (outside any DB transaction): classify the answer, ask the interviewer
-    // agent for a proposal (skipped when policy would discard it), then validate / fall back.
+    stopContextTimer();
+
+    const currentQuestionId = currentQuestion?.questionId || null;
+    const previousFollowUps = (memory?.askedFollowUps || [])
+      .filter((f) => currentQuestionId && f.questionId === currentQuestionId)
+      .map((f) => f.text);
+    const allowedActions = computeAllowedActions({
+      session,
+      currentQuestion,
+      nextQuestionCandidate,
+      nextStageCandidate,
+      followUpPolicy,
+      timeSnapshot,
+    });
+
+    // Per-turn decision (outside any DB transaction) as the LangGraph turn graph:
+    //   classify = whole-utterance explicit-command detection (deterministic, no LLM)
+    //   decide   = ONE structured semantic planner call (skipped for explicit commands)
+    //   resolve  = deterministic policy validation / fallback (the LLM never mutates state)
+    const stopDecisionTimer = startTimer('interview.turn.decision', { sessionId: session.sessionId });
     const { classification, agentResult, resolved } = await turnDecider.decide({
       blueprint: internalBlueprint,
       session,
@@ -968,17 +1199,31 @@ const createInterviewRuntimeService = ({
       nextStageCandidate,
       followUpPolicy,
       timeSnapshot,
+      allowedActions,
+      previousFollowUps,
       candidateTranscript: sttResult.transcript,
       candidateContext,
       requestId: idempotencyKey,
+      signal,
     });
+    stopDecisionTimer({ action: resolved.action, outcome: resolved.fallbackUsed ? 'fallback' : 'ok' });
 
-    if (classification?.intent === 'REQUEST_SKIP' && currentQuestion) {
+    if (agentResult?.aborted || signal?.aborted) {
+      throw new ApiError(409, 'Turn processing was cancelled by the client', 'TURN_CANCELLED');
+    }
+
+    if (
+      classification?.intent === 'REQUEST_SKIP' &&
+      currentQuestion &&
+      ADVANCING_ACTIONS.has(resolved.action)
+    ) {
       session.skippedQuestionIds = session.skippedQuestionIds || [];
       if (!session.skippedQuestionIds.includes(currentQuestion.questionId)) {
         session.skippedQuestionIds.push(currentQuestion.questionId);
       }
     }
+    const candidateEndedEarly =
+      classification?.intent === 'REQUEST_END' && resolved.action === 'WRAP_UP_INTERVIEW';
 
     // Apply deterministic state updates in memory, then persist with optimistic concurrency lock
     accumulateActiveTime(session, now);
@@ -986,66 +1231,30 @@ const createInterviewRuntimeService = ({
 
     const candidateTurnNumber = session.totalTurnCount + 1;
     const aiTurnNumber = session.totalTurnCount + 2;
-    let aiTurnType = 'CORE_QUESTION';
-    let nextActiveQuestion = currentQuestion;
-    let nextActiveStageId = session.currentStageId;
-    let isFollowUp = false;
-    let isNewCoreQuestion = false;
-    let stageTransitioned = false;
-    let sessionWillComplete = false;
-
-    if (resolved.action === 'ASK_FOLLOW_UP' && currentQuestion) {
-      aiTurnType = 'FOLLOW_UP';
-      isFollowUp = true;
-      incrementFollowUpCount(session, currentQuestion.questionId);
-    } else if (resolved.action === 'CLARIFY_OR_REPEAT' || resolved.action === 'PAUSE_FOR_THINKING') {
-      aiTurnType = 'CLARIFICATION';
-    } else if (resolved.action === 'MOVE_NEXT_QUESTION' && nextQuestionCandidate) {
-      if (currentQuestion) {
-        markQuestionCompleted(session, currentQuestion.questionId);
-      }
-      markQuestionAsked(session, nextQuestionCandidate);
-      nextActiveQuestion = nextQuestionCandidate;
-      aiTurnType = 'CORE_QUESTION';
-      isNewCoreQuestion = true;
-    } else if (resolved.action === 'ADVANCE_STAGE') {
-      if (currentQuestion) {
-        markQuestionCompleted(session, currentQuestion.questionId);
-      }
-      const adv = advanceStage(session, now);
-      if (adv.allStagesCompleted) {
-        aiTurnType = 'CLOSING';
-        sessionWillComplete = true;
-      } else {
-        stageTransitioned = true;
-        nextActiveStageId = adv.nextStage.stageId;
-        const firstInNext = getNextUnaskedQuestion(session, internalBlueprint, nextActiveStageId);
-        if (firstInNext) {
-          markQuestionAsked(session, firstInNext);
-          nextActiveQuestion = firstInNext;
-          aiTurnType = 'CORE_QUESTION';
-          isNewCoreQuestion = true;
-          // Ensure prompt is spoken so the AI does not announce a stage silently
-          const spoken = String(resolved.spokenResponse || '').trim();
-          const firstPrompt = String(firstInNext.prompt || firstInNext.questionText || '').trim();
-          if (firstPrompt && !spoken.toLowerCase().includes(firstPrompt.toLowerCase().slice(0, 30))) {
-            resolved.spokenResponse = `${spoken} ${firstPrompt}`.trim();
-          }
-        } else {
-          nextActiveQuestion = null;
-          aiTurnType = 'TRANSITION';
-        }
-      }
-    } else if (resolved.action === 'WRAP_UP_INTERVIEW') {
-      if (currentQuestion) {
-        markQuestionCompleted(session, currentQuestion.questionId);
-      }
-      aiTurnType = 'CLOSING';
-      sessionWillComplete = true;
-    }
+    const transition = applyAdaptiveAction({
+      session,
+      action: resolved.action,
+      internalBlueprint,
+      currentQuestion,
+      nextQuestionCandidate,
+      spokenResponse: resolved.spokenResponse,
+      now,
+    });
+    resolved.spokenResponse = transition.spokenResponse;
+    const {
+      aiTurnType,
+      nextActiveQuestion,
+      nextActiveStageId,
+      isFollowUp,
+      isNewCoreQuestion,
+      stageTransitioned,
+      sessionWillComplete,
+    } = transition;
 
     // Synthesize TTS before final DB write so we know TTS outcome without holding DB locks
+    const stopTtsTimer = startTimer('interview.turn.tts', { sessionId: session.sessionId });
     const ttsResult = await ttsAdapter.synthesizeSpeech({ text: resolved.spokenResponse });
+    stopTtsTimer({ outcome: ttsResult.ok ? 'ok' : 'fallback' });
 
     session.totalTurnCount = aiTurnNumber;
     session.lastCompletedTurnNumber = aiTurnNumber;
@@ -1053,7 +1262,7 @@ const createInterviewRuntimeService = ({
       turnNumber: aiTurnNumber,
       stageId: nextActiveStageId,
       questionId: nextActiveQuestion?.questionId || null,
-      competencyId: nextActiveQuestion?.competencyId || null,
+      competencyId: getQuestionCompetencyId(nextActiveQuestion),
       isFollowUp,
       text: resolved.spokenResponse,
       startedAt: now,
@@ -1062,34 +1271,17 @@ const createInterviewRuntimeService = ({
     if (sessionWillComplete) {
       session.status = SESSION_STATUSES.COMPLETED;
       session.completedAt = now;
-      session.terminationReason =
-        timeSnapshot.timeMode === 'TIME_EXPIRED' ? 'TIME_EXPIRED' : 'COMPLETED';
+      session.terminationReason = candidateEndedEarly
+        ? 'CANDIDATE_ENDED'
+        : timeSnapshot.timeMode === 'TIME_EXPIRED'
+          ? 'TIME_EXPIRED'
+          : 'COMPLETED';
     }
 
     let transactionResult;
     try {
       transactionResult = await withTransaction(async (dbSession) => {
-        const updateFields = {
-        status: session.status,
-        currentStageId: session.currentStageId,
-        currentStageIndex: session.currentStageIndex,
-        currentQuestionId: session.currentQuestionId,
-        currentQuestionIndex: session.currentQuestionIndex,
-        currentFollowUpCount: session.currentFollowUpCount,
-        totalTurnCount: session.totalTurnCount,
-        lastCompletedTurnNumber: session.lastCompletedTurnNumber,
-        stageProgress: session.stageProgress,
-        askedQuestionIds: session.askedQuestionIds,
-        completedQuestionIds: session.completedQuestionIds,
-        skippedQuestionIds: session.skippedQuestionIds || [],
-        coveredCompetencyIds: session.coveredCompetencyIds,
-        followUpsPerQuestion: session.followUpsPerQuestion,
-        activePrompt: session.activePrompt,
-        activeDurationSeconds: session.activeDurationSeconds,
-        lastActivityAt: session.lastActivityAt,
-        completedAt: session.completedAt,
-        terminationReason: session.terminationReason,
-      };
+        const updateFields = progressionUpdateFields(session);
 
       const lockedSession = await InterviewSession.findOneAndUpdate(
         { _id: session._id, stateVersion: expectedVersion },
@@ -1128,7 +1320,7 @@ const createInterviewRuntimeService = ({
           turnType: 'CANDIDATE_ANSWER',
           stageId: currentStage?.stageId || null,
           questionId: currentQuestion?.questionId || null,
-          competencyId: currentQuestion?.competencyId || null,
+          competencyId: getQuestionCompetencyId(currentQuestion),
           spokenText: sttResult.transcript,
           rawTranscript: sttResult.transcript,
           transcriptStatus: sttResult.transcriptStatus,
@@ -1148,7 +1340,7 @@ const createInterviewRuntimeService = ({
           turnType: aiTurnType,
           stageId: nextActiveStageId,
           questionId: nextActiveQuestion?.questionId || null,
-          competencyId: nextActiveQuestion?.competencyId || null,
+          competencyId: getQuestionCompetencyId(nextActiveQuestion),
           spokenText: resolved.spokenResponse,
           transcriptStatus: 'NONE',
           processingStatus: ttsResult.ok ? 'COMPLETED' : 'TTS_FAILED',
@@ -1161,6 +1353,11 @@ const createInterviewRuntimeService = ({
             fallbackUsed: resolved.fallbackUsed,
             validationWarnings: resolved.validationWarnings || [],
             classification,
+            intent: resolved.intent || classification?.plannerIntent || null,
+            answerUnderstanding: resolved.answerUnderstanding || null,
+            referencedClaimIds: resolved.referencedClaimIds || [],
+            difficultyAdjustment: resolved.difficultyAdjustment || null,
+            allowedActions,
           },
           llmMetadata: agentResult.llmMetadata,
           startedAt: now,
@@ -1178,11 +1375,16 @@ const createInterviewRuntimeService = ({
           turnNumber: candidateTurnNumber,
           speaker: 'CANDIDATE',
           questionId: currentQuestion?.questionId || null,
-          competencyId: currentQuestion?.competencyId || null,
+          competencyId: getQuestionCompetencyId(currentQuestion),
           spokenText: sttResult.transcript,
+          turnKey: `${idempotencyKey}:candidate`,
+          stageId: currentStage?.stageId || null,
           extractedClaims: resolved.candidateClaims,
           topicsMentioned: resolved.topicsMentioned,
           observedSignals: resolved.observedSignals,
+          intent: resolved.intent || null,
+          answerUnderstanding: resolved.answerUnderstanding || null,
+          difficultyAdjustment: resolved.difficultyAdjustment || null,
         },
         dbSession
       );
@@ -1193,9 +1395,12 @@ const createInterviewRuntimeService = ({
           turnNumber: aiTurnNumber,
           speaker: 'AI',
           questionId: nextActiveQuestion?.questionId || null,
-          competencyId: nextActiveQuestion?.competencyId || null,
+          competencyId: getQuestionCompetencyId(nextActiveQuestion),
           spokenText: resolved.spokenResponse,
+          turnKey: `${idempotencyKey}:ai`,
+          stageId: nextActiveStageId,
           isFollowUp,
+          followUpType: resolved.followUpType,
           isCoreQuestion: isNewCoreQuestion,
         },
         dbSession
@@ -1392,6 +1597,7 @@ const createInterviewRuntimeService = ({
     processTurn,
     retryTurnTts,
     handleInterruption,
+    loadAuthorizedSession,
     getSession,
     getTranscript,
     getProgress,

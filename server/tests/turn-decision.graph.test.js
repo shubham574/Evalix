@@ -79,21 +79,36 @@ describe('Per-turn decision graph (LangGraph)', () => {
     assert.deepStrictEqual(graphOut.agentResult.llmMetadata, AGENT_OK.llmMetadata);
   });
 
-  it('acknowledgement: interviewer LLM call is skipped, decision unchanged', async () => {
+  it('acknowledgement: interpreted in context by the interviewer (not overridden), same as legacy', async () => {
     const classification = { intent: 'ACKNOWLEDGEMENT', isRelevant: false, requiresClarification: false };
-    const { graphOut, legacyOut, graphCalls, legacyCalls } = await runBoth({ classification, agentResult: AGENT_OK });
-    assert.deepStrictEqual(graphOut.path, ['classify', 'resolve']);
-    assert.strictEqual(graphCalls.decide, 0, 'no interviewer call for an acknowledgement');
-    assert.strictEqual(legacyCalls.decide, 1, 'legacy path wastes the call');
+    const { graphOut, legacyOut, graphCalls } = await runBoth({ classification, agentResult: AGENT_OK });
+    assert.deepStrictEqual(graphOut.path, ['classify', 'decide', 'resolve']);
+    assert.strictEqual(graphCalls.decide, 1);
     assert.deepStrictEqual(graphOut.resolved, legacyOut.resolved);
-    assert.strictEqual(graphOut.agentResult.skipped, true);
-    assert.strictEqual(graphOut.agentResult.llmMetadata.skipped, true);
+    assert.strictEqual(graphOut.resolved.action, AGENT_OK.decision.action);
   });
 
-  it('unclear answer needing clarification: call skipped, same clarification', async () => {
+  it('acknowledgement without an interviewer decision: deterministic clarification, same as legacy', async () => {
+    const classification = { intent: 'ACKNOWLEDGEMENT', isRelevant: false, requiresClarification: false };
+    const skipped = { ok: false, skipped: true, fallbackUsed: false, llmMetadata: { provider: 'none' } };
+    const { graphOut, legacyOut } = await runBoth({ classification, agentResult: skipped });
+    assert.strictEqual(graphOut.resolved.action, 'CLARIFY_OR_REPEAT');
+    assert.deepStrictEqual(graphOut.resolved, legacyOut.resolved);
+  });
+
+  it('unclear answer needing clarification: same decision as legacy', async () => {
     const classification = { intent: 'UNCLEAR', isRelevant: false, requiresClarification: true };
     const { graphOut, legacyOut, graphCalls } = await runBoth({ classification, agentResult: AGENT_OK });
-    assert.strictEqual(graphCalls.decide, 0);
+    assert.strictEqual(graphCalls.decide, 1);
+    assert.deepStrictEqual(graphOut.resolved, legacyOut.resolved);
+  });
+
+  it('an agent-supplied classification supersedes the classify step (semantic planner)', async () => {
+    const placeholder = { intent: 'PENDING_SEMANTIC_PLAN', requiresClarification: false };
+    const planned = { ...AGENT_OK, classification: { intent: 'SUBSTANTIVE_ANSWER', source: 'SEMANTIC_PLANNER', requiresClarification: false } };
+    const { graphOut, legacyOut } = await runBoth({ classification: placeholder, agentResult: planned });
+    assert.strictEqual(graphOut.classification.intent, 'SUBSTANTIVE_ANSWER');
+    assert.strictEqual(legacyOut.classification.intent, 'SUBSTANTIVE_ANSWER');
     assert.deepStrictEqual(graphOut.resolved, legacyOut.resolved);
   });
 
@@ -137,11 +152,11 @@ describe('Per-turn decision graph (LangGraph)', () => {
     await assert.rejects(createTurnDecider({ ...s, engine: 'langgraph' }).decide(baseTurn()), /boom/);
   });
 
-  it('agentOutputWouldBeDiscarded mirrors the adaptive-engine override order', () => {
+  it('agentOutputWouldBeDiscarded mirrors the adaptive-engine override order (agent output is always used)', () => {
     const t = (intent, timeMode = 'NORMAL', requiresClarification = false) =>
       agentOutputWouldBeDiscarded({ classification: { intent, requiresClarification }, timeSnapshot: { timeMode } });
-    assert.strictEqual(t('ACKNOWLEDGEMENT'), true);
-    assert.strictEqual(t('UNCLEAR', 'NORMAL', true), true);
+    assert.strictEqual(t('ACKNOWLEDGEMENT'), false);
+    assert.strictEqual(t('UNCLEAR', 'NORMAL', true), false);
     assert.strictEqual(t('UNCLEAR', 'NORMAL', false), false);
     assert.strictEqual(t('ACKNOWLEDGEMENT', 'TIME_EXPIRED'), false);
     assert.strictEqual(t('ANSWER'), false);

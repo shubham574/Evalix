@@ -15,6 +15,7 @@ const {
 const PracticeAttempt = require('./practiceAttempt.model');
 const { PracticeHint } = require('./practiceHint.model');
 const { createSttAdapter } = require('../voice/stt.adapter');
+const { getQuestionCompetencyId } = require('../runtime/question-manager');
 
 const HINT_LEVEL_MAP = {
   1: 'LIGHT',
@@ -37,6 +38,26 @@ const sanitizeHintText = (text) => {
   }
   return cleaned;
 };
+
+const BEHAVIOURAL_QUESTION_TYPES = new Set(['BEHAVIOURAL', 'BEHAVIORAL']);
+
+const DETERMINISTIC_HINTS = Object.freeze({
+  BEHAVIOURAL: {
+    1: 'Light hint: Pick one specific real situation you personally handled and name the core challenge up front.',
+    2: 'Structure hint: Organize your response with STAR — Situation, Task, your specific Actions, and the measurable Result.',
+    3: 'Concept hint: Interviewers look for personal ownership ("I" vs "we"), how you resolved ambiguity, and what you learned afterward.',
+  },
+  SYSTEM_DESIGN: {
+    1: 'Light hint: Before proposing components, state the assumptions and requirements this part of the design depends on.',
+    2: 'Structure hint: Work through (1) assumptions and scale, (2) the components or choices involved, and (3) how they behave under load or failure.',
+    3: 'Concept hint: Justify each choice against the requirements and name what you give up — consistency, latency, cost or simplicity.',
+  },
+  TECHNICAL: {
+    1: 'Light hint: Clarify your key assumptions first, then focus on the primary constraint in the question.',
+    2: 'Structure hint: Break your answer into (1) core design/approach, (2) key trade-offs or edge cases, and (3) verification or outcome.',
+    3: 'Concept hint: Connect your choice to reliability, complexity, or maintainability — explain why your approach beats the main alternative.',
+  },
+});
 
 const buildHintText = async ({ question, hintLevel, hintType, llmProvider }) => {
   if (llmProvider && typeof llmProvider.generateText === 'function') {
@@ -62,20 +83,15 @@ const buildHintText = async ({ question, hintLevel, hintType, llmProvider }) => 
     }
   }
 
+  // Question types use the blueprint's British spelling (BEHAVIOURAL); accept both spellings.
   const qType = (question?.questionType || question?.questionCategory || 'TECHNICAL').toUpperCase();
-  if (hintLevel === 1) {
-    return qType === 'BEHAVIORAL'
-      ? 'Light hint: Pick one specific real situation you personally handled and name the core challenge up front.'
-      : 'Light hint: Clarify your key assumptions first, then focus on the primary constraint in the question.';
-  }
-  if (hintLevel === 2) {
-    return qType === 'BEHAVIORAL'
-      ? 'Structure hint: Organize your response with STAR — Situation, Task, your specific Actions, and the measurable Result.'
-      : 'Structure hint: Break your answer into (1) core design/approach, (2) key trade-offs or edge cases, and (3) verification or outcome.';
-  }
-  return qType === 'BEHAVIORAL'
-    ? 'Concept hint: Interviewers look for personal ownership ("I" vs "we"), how you resolved ambiguity, and what you learned afterward.'
-    : 'Concept hint: Connect your choice to reliability, complexity, or maintainability — explain why your approach beats the main alternative.';
+  const kind = BEHAVIOURAL_QUESTION_TYPES.has(qType)
+    ? 'BEHAVIOURAL'
+    : qType === 'SYSTEM_DESIGN'
+    ? 'SYSTEM_DESIGN'
+    : 'TECHNICAL';
+  const level = hintLevel === 1 ? 1 : hintLevel === 2 ? 2 : 3;
+  return DETERMINISTIC_HINTS[kind][level];
 };
 
 const loadGuidedSessionAndBlueprint = async (sessionId, userId) => {
@@ -188,7 +204,7 @@ const requestHint = async ({
       sessionId: session._id,
       userId,
       questionId: question.questionId,
-      competencyId: question.competencyId || null,
+      competencyId: getQuestionCompetencyId(question),
       hintLevel: nextLevel,
       hintType,
       idempotencyKey,
@@ -347,7 +363,7 @@ const submitAttempt = async ({
   const syntheticQuestionEval = {
     questionId: question.questionId,
     questionText: question.prompt || question.questionText || '',
-    competencyId: question.competencyId || null,
+    competencyId: getQuestionCompetencyId(question),
     evaluationStatus: 'EVALUATED',
     strengths: [],
     developmentAreas: [],
@@ -403,7 +419,7 @@ const submitAttempt = async ({
                 sessionId: session._id,
                 userId,
                 questionId: question.questionId,
-                competencyId: question.competencyId || null,
+                competencyId: getQuestionCompetencyId(question),
                 stageId: question.stageId || null,
                 attemptNumber,
                 idempotencyKey,
@@ -420,7 +436,7 @@ const submitAttempt = async ({
               sessionId: session._id,
               userId,
               questionId: question.questionId,
-              competencyId: question.competencyId || null,
+              competencyId: getQuestionCompetencyId(question),
               stageId: question.stageId || null,
               attemptNumber,
               idempotencyKey,
@@ -661,7 +677,7 @@ const continueToNextQuestion = async ({
       const updatedCovered = Array.from(
         new Set([
           ...(session.coveredCompetencyIds || []),
-          ...(currentQuestion?.competencyId ? [currentQuestion.competencyId] : []),
+          ...(getQuestionCompetencyId(currentQuestion) ? [getQuestionCompetencyId(currentQuestion)] : []),
         ])
       );
 
@@ -725,7 +741,7 @@ const continueToNextQuestion = async ({
                 turnNumber: nextAiTurnNumber,
                 stageId: nextQuestion.stageId,
                 questionId: nextQuestion.questionId,
-                competencyId: nextQuestion.competencyId || null,
+                competencyId: getQuestionCompetencyId(nextQuestion),
                 isFollowUp: false,
                 text: nextPromptText,
                 startedAt: now,
@@ -760,7 +776,7 @@ const continueToNextQuestion = async ({
           turnType: 'CANDIDATE_ANSWER',
           stageId: currentQuestion?.stageId || session.currentStageId,
           questionId: currentQuestionId,
-          competencyId: currentQuestion?.competencyId || null,
+          competencyId: getQuestionCompetencyId(currentQuestion),
           spokenText: selectedAttempt.answerText,
           rawTranscript: selectedAttempt.answerText,
           transcriptStatus: 'FINAL',
@@ -815,7 +831,7 @@ const continueToNextQuestion = async ({
         turnType: 'CORE_QUESTION',
         stageId: nextQuestion.stageId,
         questionId: nextQuestion.questionId,
-        competencyId: nextQuestion.competencyId || null,
+        competencyId: getQuestionCompetencyId(nextQuestion),
         spokenText: nextPromptText,
         transcriptStatus: 'FINAL',
         processingStatus: 'PROCESSED',
@@ -835,7 +851,7 @@ const continueToNextQuestion = async ({
         nextQuestion: {
           questionId: nextQuestion.questionId,
           stageId: nextQuestion.stageId,
-          competencyId: nextQuestion.competencyId || null,
+          competencyId: getQuestionCompetencyId(nextQuestion),
           prompt: nextPromptText,
           learningObjective: getQuestionLearningObjective(nextQuestion, internalBlueprint),
         },

@@ -1,6 +1,7 @@
 const { z } = require('zod');
 const { JOB_TYPES } = require('../job-profile/targetJobProfile.model');
-const { INTERVIEW_TYPES, INTERVIEW_DIFFICULTIES, INTAKE_STATUSES } = require('./interviewIntake.model');
+const { INTERVIEW_DIFFICULTIES, INTAKE_STATUSES } = require('./interviewIntake.model');
+const { interviewTypeSchema, DEFAULT_INTERVIEW_TYPE } = require('../common/domain/interview-types');
 
 const targetJobSchema = z.object({
   role: z.string().trim().min(2, 'Target role must be at least 2 characters').max(160),
@@ -12,7 +13,7 @@ const targetJobSchema = z.object({
 });
 
 const interviewPreferencesSchema = z.object({
-  interviewType: z.enum(INTERVIEW_TYPES).default('MIXED'),
+  interviewType: interviewTypeSchema.default(DEFAULT_INTERVIEW_TYPE),
   durationMinutes: z.coerce.number().int().min(15).max(120).default(45),
   difficulty: z.enum(INTERVIEW_DIFFICULTIES).default('ADAPTIVE'),
   focusAreas: z.array(z.string().trim().min(1).max(80)).max(15).default([]),

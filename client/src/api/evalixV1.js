@@ -52,8 +52,8 @@ export const evalixV1 = {
   createSession: async (intakeId, payload) =>
     unwrap(await api.post(API.V1.INTAKES.CREATE_SESSION(intakeId), payload)),
   getSession: async (sessionId) => unwrap(await api.get(API.V1.SESSIONS.GET(sessionId))),
-  startSession: async (sessionId, consentGranted = true) =>
-    unwrap(await api.post(API.V1.SESSIONS.START(sessionId), { consentGranted })),
+  startSession: async (sessionId, consentGranted = true, voiceMode = 'LEGACY') =>
+    unwrap(await api.post(API.V1.SESSIONS.START(sessionId), { consentGranted, voiceMode })),
   pauseSession: async (sessionId) => unwrap(await api.post(API.V1.SESSIONS.PAUSE(sessionId), {})),
   resumeSession: async (sessionId) => unwrap(await api.post(API.V1.SESSIONS.RESUME(sessionId), {})),
   endSession: async (sessionId, reason = 'CANDIDATE_ENDED') =>
@@ -61,6 +61,18 @@ export const evalixV1 = {
   submitTurn: async (sessionId, payload) =>
     unwrap(await api.post(API.V1.SESSIONS.TURNS(sessionId), payload)),
   getTranscript: async (sessionId) => unwrap(await api.get(API.V1.SESSIONS.TRANSCRIPT(sessionId))),
+
+  // Module 5: Gemini Live voice (feature-flagged). The returned token is ephemeral:
+  // keep it in memory only, never in storage.
+  getVoiceConfig: async (sessionId) => unwrap(await api.get(API.V1.SESSIONS.VOICE_CONFIG(sessionId))),
+  issueLiveToken: async (sessionId, { consentGranted = false, reconnect = false } = {}) =>
+    unwrap(await api.post(API.V1.SESSIONS.LIVE_TOKEN(sessionId), { consentGranted, reconnect })),
+  executeLiveTool: async (sessionId, { callId, name, args }) =>
+    unwrap(await api.post(API.V1.SESSIONS.LIVE_TOOLS(sessionId), { callId, name, args: args || {} })),
+  persistLiveTurn: async (sessionId, payload) =>
+    unwrap(await api.post(API.V1.SESSIONS.LIVE_TURNS(sessionId), payload)),
+  fallbackToLegacyVoice: async (sessionId, reason = 'LIVE_VOICE_FAILURE') =>
+    unwrap(await api.post(API.V1.SESSIONS.VOICE_PROVIDER(sessionId), { voiceProvider: 'LEGACY', reason })),
 
   // Module 8: Guided Practice
   requestHint: async (sessionId, { questionId, idempotencyKey }) =>

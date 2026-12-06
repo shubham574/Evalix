@@ -236,6 +236,12 @@ describe('Module 8 Integration Tests — Guided & Focused Skill Practice', () =>
     await mongoose.connect(replSet.getUri());
     controller.setRuntimeService(
       createInterviewRuntimeService({
+        // Deterministic: never call a real LLM over the network in tests.
+        llmProvider: {
+          generateStructuredJson: async () => {
+            throw new Error('LLM unavailable in deterministic test');
+          },
+        },
         sttProvider: {
           transcribe: async () => ({
             transcript: 'Spoken answer transcribed from audio buffer.',

@@ -1,4 +1,8 @@
 const crypto = require('crypto');
+const {
+  DEFAULT_INTERVIEW_TYPE,
+  requireCanonicalInterviewType,
+} = require('../../common/domain/interview-types');
 const env = require('../../../config/env');
 const AppError = require('../../common/errors/AppError');
 const { withTransaction } = require('../../common/db/transaction');
@@ -77,7 +81,11 @@ const verifyModule3Readiness = async (intakeId, userId = null) => {
 
 const resolveInterviewConfig = (intake, overrides = {}) => {
   const prefs = intake.interviewPreferences || {};
-  const interviewType = overrides.interviewType || prefs.interviewType || 'MIXED';
+  // Explicit request override > intake preference > default. Legacy aliases (BEHAVIOURAL) are
+  // normalised; anything outside the canonical set is rejected rather than coerced.
+  const interviewType = requireCanonicalInterviewType(
+    overrides.interviewType || prefs.interviewType || DEFAULT_INTERVIEW_TYPE
+  );
   const durationMinutes =
     Number(overrides.durationMinutes) ||
     Number(prefs.durationMinutes) ||
@@ -219,6 +227,10 @@ const processBlueprintJob = async (job, { llmProvider = null } = {}) => {
       targetRole,
       seniorityLevel,
       practicalMode: stagePlanResult.practicalMode,
+      interviewType: config.interviewType,
+      requirementNames: (jobReqSnapshot.requirements || [])
+        .map((r) => r.normalizedName || r.originalWording)
+        .filter(Boolean),
       llmProvider,
     });
 
@@ -233,6 +245,7 @@ const processBlueprintJob = async (job, { llmProvider = null } = {}) => {
     stageMarker = 'RUBRIC_GENERATION';
     const evaluationRubrics = generateRubricsForQuestions({
       questions: qGenResult.questions,
+      interviewType: config.interviewType,
       competencies: compPlanResult.competencies,
     });
 
@@ -315,7 +328,13 @@ const processBlueprintJob = async (job, { llmProvider = null } = {}) => {
   } catch (err) {
     const isPermanent =
       err instanceof AppError &&
-      ['INTAKE_NOT_FOUND', 'ANALYSIS_NOT_FOUND', 'CANDIDATE_REVIEW_INCOMPLETE', 'STALE_ANALYSIS_SOURCE'].includes(
+      [
+        'INTAKE_NOT_FOUND',
+        'ANALYSIS_NOT_FOUND',
+        'CANDIDATE_REVIEW_INCOMPLETE',
+        'STALE_ANALYSIS_SOURCE',
+        'INVALID_INTERVIEW_TYPE',
+      ].includes(
         err.code
       );
 
@@ -357,6 +376,7 @@ const reconcilePendingBlueprints = async () => {
 };
 
 module.exports = {
+  resolveInterviewConfig,
   PLANNING_CONFIGURATION_VERSION,
   verifyModule3Readiness,
   enqueueBlueprintGeneration,

@@ -151,6 +151,36 @@ module.exports = {
     Number(process.env.INTERVIEW_ORCHESTRATOR_MEMORY_SNAPSHOT_INTERVAL) || 3,
   INTERVIEW_ORCHESTRATOR_LLM_TIMEOUT_MS:
     Number(process.env.INTERVIEW_ORCHESTRATOR_LLM_TIMEOUT_MS) || 20000,
+  // Model for the live turn planner (defaults to AI_EXTRACTION_MODEL).
+  INTERVIEW_ORCHESTRATOR_MODEL: process.env.INTERVIEW_ORCHESTRATOR_MODEL || '',
+  // Slightly higher than extraction for natural conversational phrasing.
+  INTERVIEW_ORCHESTRATOR_TEMPERATURE:
+    process.env.INTERVIEW_ORCHESTRATOR_TEMPERATURE !== undefined
+      ? Number(process.env.INTERVIEW_ORCHESTRATOR_TEMPERATURE)
+      : 0.4,
+  // Max time a single turn may hold the session processing lock.
+  INTERVIEW_ORCHESTRATOR_TURN_LOCK_MS:
+    Number(process.env.INTERVIEW_ORCHESTRATOR_TURN_LOCK_MS) || 60000,
+  // --- Voice provider / Gemini Live (speech-to-speech) ---
+  // Text interviews ignore these settings entirely.
+  INTERVIEW_VOICE_PROVIDER: (process.env.INTERVIEW_VOICE_PROVIDER || 'elevenlabs').toLowerCase(),
+  GEMINI_LIVE_ENABLED: process.env.GEMINI_LIVE_ENABLED === 'true',
+  GEMINI_LIVE_MODEL: process.env.GEMINI_LIVE_MODEL || 'gemini-4-live',
+  GEMINI_LIVE_API_VERSION: process.env.GEMINI_LIVE_API_VERSION || 'v1beta',
+  // Empty = the model's default voice. Gemini preset names only (not ElevenLabs voice ids).
+  GEMINI_LIVE_VOICE_NAME: process.env.GEMINI_LIVE_VOICE_NAME || '',
+  GEMINI_LIVE_LANGUAGE_CODE: process.env.GEMINI_LIVE_LANGUAGE_CODE || 'en-IN',
+  // Rollout gate: comma-separated Clerk user ids allowed to use Gemini Live. Empty = everyone
+  // (only when GEMINI_LIVE_ENABLED=true). Keep it restricted until data-use terms are in place.
+  GEMINI_LIVE_ALLOWED_USER_IDS: (process.env.GEMINI_LIVE_ALLOWED_USER_IDS || '')
+    .split(',')
+    .map((v) => v.trim())
+    .filter(Boolean),
+  GEMINI_LIVE_TOKEN_TTL_MS: Number(process.env.GEMINI_LIVE_TOKEN_TTL_MS) || 30 * 60 * 1000,
+  GEMINI_LIVE_NEW_SESSION_WINDOW_MS: Number(process.env.GEMINI_LIVE_NEW_SESSION_WINDOW_MS) || 60 * 1000,
+  GEMINI_LIVE_TOKEN_RATE_WINDOW_MS: Number(process.env.GEMINI_LIVE_TOKEN_RATE_WINDOW_MS) || 10 * 60 * 1000,
+  GEMINI_LIVE_TOKEN_RATE_MAX: Number(process.env.GEMINI_LIVE_TOKEN_RATE_MAX) || 20,
+  GEMINI_LIVE_TOOL_RATE_MAX_PER_MINUTE: Number(process.env.GEMINI_LIVE_TOOL_RATE_MAX_PER_MINUTE) || 60,
   INTERVIEW_ORCHESTRATOR_REQUIRE_CONSENT:
     process.env.INTERVIEW_ORCHESTRATOR_REQUIRE_CONSENT !== 'false',
   INTERVIEW_ORCHESTRATOR_TURN_RATE_WINDOW_MS:

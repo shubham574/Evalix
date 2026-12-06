@@ -4,8 +4,10 @@
  *   START -> classify --(agent output would be discarded)--> resolve -> END
  *                     \--(otherwise)--> decide -> resolve -> END
  *
- *  - classify: answer classifier (intent / relevance / language; fast path for short control phrases)
- *  - decide:   interviewer agent LLM call (proposes the next action + spoken response)
+ *  - classify: answer classifier. In the runtime this is deterministic explicit-command detection;
+ *              anything needing semantic understanding is passed on to `decide`.
+ *  - decide:   interviewer agent LLM call (the semantic turn planner: understanding + intent +
+ *              proposed action + spoken response). It may return a refined `classification`.
  *  - resolve:  deterministic policy - hard intent / time overrides, proposal validation, fallback
  *
  * Scope is deliberately the decision only. The graph has no checkpointer: persistence, the
@@ -29,15 +31,16 @@ const TurnDecisionState = Annotation.Root({
 
 /**
  * True when resolveAdaptiveDecision would ignore the interviewer's output completely, so the
- * LLM call can be skipped. Mirrors the override order in adaptive-engine: TIME_EXPIRED is checked
- * first and keeps the agent's candidate claims, so it never skips; ACKNOWLEDGEMENT and
- * UNCLEAR-needing-clarification return a deterministic decision with empty claims.
+ * decide step can be skipped. Mirrors adaptive-engine's override order:
+ *  - TIME_EXPIRED keeps the agent's candidate claims, so it never skips;
+ *  - explicit commands keep the agent's memory fields;
+ *  - ACKNOWLEDGEMENT / UNCLEAR are overridden only when there is NO agent decision: a weak
+ *    "yes" or "hmm" with an active question is interpreted in context by the planner.
+ * So the agent's output is never fully discarded. The runtime's semantic agent itself skips
+ * the LLM call for explicit commands (see interview-runtime.service.js).
  */
-const agentOutputWouldBeDiscarded = ({ classification, timeSnapshot }) => {
-  if (timeSnapshot?.timeMode === 'TIME_EXPIRED') return false;
-  if (classification?.intent === 'ACKNOWLEDGEMENT') return true;
-  return classification?.intent === 'UNCLEAR' && Boolean(classification?.requiresClarification);
-};
+// eslint-disable-next-line no-unused-vars
+const agentOutputWouldBeDiscarded = ({ classification, timeSnapshot }) => false;
 
 const skippedAgentResult = (classification, requestId) => ({
   ok: false,
@@ -64,6 +67,12 @@ const decideStep = (interviewerAgent, turn, classification) =>
 const resolveStep = (turn, classification, agentResult) =>
   resolveAdaptiveDecision({ ...turn, agentResult, classification });
 
+/**
+ * An interviewer that also understands the answer (the semantic turn planner) returns the
+ * classification derived from its plan; it then supersedes the classify step's output.
+ */
+const effectiveClassification = (classification, agentResult) => agentResult?.classification || classification;
+
 const buildTurnDecisionGraph = ({ classifier, interviewerAgent }) =>
   new StateGraph(TurnDecisionState)
     .addNode('classify', async (_state, config) => {
@@ -77,7 +86,8 @@ const buildTurnDecisionGraph = ({ classifier, interviewerAgent }) =>
     .addNode('resolve', async (state, config) => {
       const { turn } = config.configurable;
       const agentResult = state.agentResult || skippedAgentResult(state.classification, turn.requestId);
-      return { agentResult, resolved: resolveStep(turn, state.classification, agentResult), path: ['resolve'] };
+      const classification = effectiveClassification(state.classification, agentResult);
+      return { agentResult, classification, resolved: resolveStep(turn, classification, agentResult), path: ['resolve'] };
     })
     .addEdge(START, 'classify')
     .addConditionalEdges(
@@ -106,8 +116,9 @@ const createTurnDecider = ({ classifier, interviewerAgent, engine = 'langgraph' 
     return {
       engine,
       decide: async (turn) => {
-        const classification = await classifyStep(classifier, turn);
-        const agentResult = await decideStep(interviewerAgent, turn, classification);
+        const initial = await classifyStep(classifier, turn);
+        const agentResult = await decideStep(interviewerAgent, turn, initial);
+        const classification = effectiveClassification(initial, agentResult);
         const resolved = resolveStep(turn, classification, agentResult);
         return { classification, agentResult, resolved, path: ['classify', 'decide', 'resolve'] };
       },

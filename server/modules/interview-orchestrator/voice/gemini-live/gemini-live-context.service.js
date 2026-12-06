@@ -1,0 +1,152 @@
+const { InterviewBlueprint } = require('../../../interview-blueprint/models/interviewBlueprint.model');
+const { toInternalOrchestratorBlueprint } = require('../../../interview-blueprint/serializers/blueprint.serializer');
+const { CandidateJobAnalysis } = require('../../../candidate-intelligence/analysis/candidateJobAnalysis.model');
+const { getEffectiveBlueprintForSession } = require('../../practice/focused-practice.service');
+const { getCurrentStage, getNextStage } = require('../../runtime/stage-manager');
+const {
+  findQuestionById,
+  getNextUnaskedQuestion,
+  getFollowUpPolicy,
+  getQuestionCompetencyId,
+} = require('../../runtime/question-manager');
+const { getTimeSnapshot } = require('../../runtime/time-manager');
+const { getSessionMemory } = require('../../memory/memory.service');
+const { buildCandidateContext } = require('../../context/candidate-context-builder');
+const { computeAllowedActions } = require('../../adaptive/adaptive-engine');
+
+const competencyName = (blueprint, competencyId) => {
+  const comp = (blueprint.competencies || []).find((c) => c.competencyId === competencyId);
+  return comp?.name || competencyId || null;
+};
+
+const questionText = (q) => (q ? q.prompt || q.questionText || '' : '');
+
+/**
+ * Load everything M5 needs to reason about the current state of a session. Shared by the
+ * Live token (context seeding) and Live tools (authoritative state for each action).
+ */
+const loadLiveState = async (session, now = new Date()) => {
+  const blueprintDoc = await InterviewBlueprint.findById(session.blueprintId);
+  if (!blueprintDoc) {
+    const err = new Error('Interview blueprint not found');
+    err.statusCode = 404;
+    throw err;
+  }
+  const internalBlueprint = getEffectiveBlueprintForSession(session, toInternalOrchestratorBlueprint(blueprintDoc));
+  const currentStage = getCurrentStage(session);
+  const currentQuestion = findQuestionById(internalBlueprint, session.currentQuestionId);
+  const nextQuestionCandidate = currentStage ? getNextUnaskedQuestion(session, internalBlueprint, currentStage.stageId) : null;
+  const nextStageCandidate = getNextStage(session)?.stage || null;
+  const followUpPolicy = getFollowUpPolicy(internalBlueprint, currentQuestion?.questionId);
+  const timeSnapshot = getTimeSnapshot(session, now);
+  const allowedActions = computeAllowedActions({
+    session,
+    currentQuestion,
+    nextQuestionCandidate,
+    nextStageCandidate,
+    followUpPolicy,
+    timeSnapshot,
+  });
+  return {
+    internalBlueprint,
+    currentStage,
+    currentQuestion,
+    nextQuestionCandidate,
+    nextStageCandidate,
+    followUpPolicy,
+    timeSnapshot,
+    allowedActions,
+  };
+};
+
+/**
+ * Candidate-safe description of a question. This is relayed to Gemini THROUGH the browser
+ * (tool responses), so it must never include rubrics, expected evidence or misconceptions.
+ */
+const publicQuestionView = (blueprint, question, session) => {
+  if (!question) return null;
+  const stage = (session.stageProgress || []).find((s) => s.stageId === question.stageId);
+  return {
+    questionId: question.questionId,
+    questionText: questionText(question),
+    competency: competencyName(blueprint, getQuestionCompetencyId(question)),
+    stage: stage?.title || question.stageId || null,
+    questionType: question.questionType || null,
+  };
+};
+
+/**
+ * Minimal, bounded, PII-light context for the Live system instruction. It is locked into the
+ * ephemeral token server-side and never sent to the browser.
+ */
+const buildLiveContext = async (session, now = new Date()) => {
+  const state = await loadLiveState(session, now);
+  const { internalBlueprint, currentStage, currentQuestion, followUpPolicy, timeSnapshot } = state;
+
+  let analysisDoc = null;
+  if (session.candidateAnalysisId) {
+    analysisDoc = await CandidateJobAnalysis.findById(session.candidateAnalysisId).lean();
+  }
+  const cc = buildCandidateContext({ session, internalBlueprint, analysisDoc });
+  const memory = await getSessionMemory(session._id);
+
+  const rubric = currentQuestion
+    ? (internalBlueprint.evaluationRubrics || []).find(
+        (r) => r.rubricId === currentQuestion.evaluationRubricId || r.questionId === currentQuestion.questionId
+      )
+    : null;
+  const expected = currentQuestion?.expectedEvidence?.length ? currentQuestion.expectedEvidence : rubric?.expectedEvidence || [];
+
+  return {
+    state,
+    context: {
+      sessionId: session.sessionId,
+      candidate: {
+        // Job titles, skills and project names only: no names, contact details or employers.
+        relevantExperience: (cc.relevantExperience || []).slice(0, 3).map((e) => e.title).filter(Boolean),
+        relevantSkills: (cc.verifiedSkills || []).slice(0, 12).map((s) => s.name),
+        relevantProjects: (cc.verifiedProjects || []).slice(0, 3).map((p) => ({
+          name: p.name,
+          technologies: (p.technologies || []).slice(0, 6),
+        })),
+      },
+      interview: {
+        interviewType: session.interviewType,
+        mode: session.practiceMode || 'REALISTIC_MOCK',
+        targetRole: session.targetRole,
+        seniorityLevel: session.seniorityLevel,
+        totalDurationSeconds: timeSnapshot.totalDurationSeconds,
+        remainingSeconds: timeSnapshot.remainingSessionSeconds,
+        currentStage: currentStage ? { stageId: currentStage.stageId, title: currentStage.title || currentStage.stageName } : null,
+        followUpsUsed: Number(session.currentFollowUpCount || 0),
+        maxFollowUps: Number(followUpPolicy?.maxFollowUps ?? 0),
+        currentQuestion: currentQuestion
+          ? {
+              questionId: currentQuestion.questionId,
+              text: JSON.stringify({
+                text: questionText(currentQuestion),
+                competency: competencyName(internalBlueprint, getQuestionCompetencyId(currentQuestion)),
+                // Server-side only (token constraints): helps targeted follow-ups.
+                expectedConcepts: (expected || []).slice(0, 5),
+              }),
+            }
+          : null,
+      },
+      memory: {
+        conversationSummary: memory?.rollingSummary || '',
+        recentlyDiscussedConcepts: (memory?.conceptsCovered || []).slice(-8).map((c) => c.concept),
+        recentTurns: (memory?.recentTurnWindow || []).slice(-8).map((t) => ({
+          speaker: t.speaker,
+          text: t.textSnippet,
+        })),
+      },
+    },
+  };
+};
+
+module.exports = {
+  loadLiveState,
+  buildLiveContext,
+  publicQuestionView,
+  questionText,
+};

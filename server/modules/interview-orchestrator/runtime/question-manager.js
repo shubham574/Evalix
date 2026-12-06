@@ -1,5 +1,11 @@
 const env = require('../../../config/env');
 
+/**
+ * Blueprint questions carry `competencyIds` (array); some fixtures/legacy data use `competencyId`.
+ */
+const getQuestionCompetencyId = (question) =>
+  question?.competencyId || (Array.isArray(question?.competencyIds) ? question.competencyIds[0] : null) || null;
+
 const getAllBlueprintQuestions = (blueprint) => {
   const core = Array.isArray(blueprint.coreQuestions) ? blueprint.coreQuestions : [];
   const personalised = Array.isArray(blueprint.personalisedQuestions)
@@ -67,8 +73,9 @@ const markQuestionAsked = (session, question) => {
     stage.askedQuestionIds.push(qId);
   }
 
-  if (question.competencyId && !session.coveredCompetencyIds.includes(question.competencyId)) {
-    session.coveredCompetencyIds.push(question.competencyId);
+  const competencyId = getQuestionCompetencyId(question);
+  if (competencyId && !session.coveredCompetencyIds.includes(competencyId)) {
+    session.coveredCompetencyIds.push(competencyId);
   }
 
   session.currentQuestionId = qId;
@@ -137,6 +144,7 @@ const getFollowUpPolicy = (blueprint, questionId = null) => {
 };
 
 module.exports = {
+  getQuestionCompetencyId,
   getAllBlueprintQuestions,
   findQuestionById,
   getOrderedQuestionsForStage,

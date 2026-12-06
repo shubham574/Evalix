@@ -34,6 +34,39 @@ const recentTurnWindowSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const conceptEntrySchema = new mongoose.Schema(
+  {
+    questionId: { type: String, default: null },
+    competencyId: { type: String, default: null },
+    concept: { type: String, required: true },
+    turnNumber: { type: Number, default: 0 },
+  },
+  { _id: false }
+);
+
+const askedFollowUpSchema = new mongoose.Schema(
+  {
+    questionId: { type: String, default: null },
+    turnNumber: { type: Number, required: true },
+    followUpType: { type: String, default: 'NONE' },
+    text: { type: String, required: true },
+  },
+  { _id: false }
+);
+
+const answerInsightSchema = new mongoose.Schema(
+  {
+    turnNumber: { type: Number, required: true },
+    questionId: { type: String, default: null },
+    competencyId: { type: String, default: null },
+    intent: { type: String, default: null },
+    summary: { type: String, default: '' },
+    answerQuality: { type: String, default: null },
+    confidence: { type: Number, default: null },
+  },
+  { _id: false }
+);
+
 const sessionMemorySchema = new mongoose.Schema(
   {
     sessionId: {
@@ -81,6 +114,24 @@ const sessionMemorySchema = new mongoose.Schema(
       type: [recentTurnWindowSchema],
       default: [],
     },
+    // --- module5.interviewer.v3 conversational memory (all bounded) ---
+    // Compact verified-candidate background built once at session creation.
+    candidateSummary: { type: String, default: '' },
+    currentStageId: { type: String, default: null },
+    skillsDiscussed: { type: [String], default: [] },
+    conceptsCovered: { type: [conceptEntrySchema], default: [] },
+    conceptsMissing: { type: [conceptEntrySchema], default: [] },
+    conceptsIncorrect: { type: [conceptEntrySchema], default: [] },
+    askedFollowUps: { type: [askedFollowUpSchema], default: [] },
+    answerInsights: { type: [answerInsightSchema], default: [] },
+    performanceTrend: {
+      strongAnswers: { type: Number, default: 0 },
+      adequateAnswers: { type: Number, default: 0 },
+      weakAnswers: { type: Number, default: 0 },
+      currentDifficulty: { type: String, enum: ['EASIER', 'SAME', 'HARDER'], default: 'SAME' },
+    },
+    // Idempotency ledger: turn keys whose memory update has already been applied.
+    appliedTurnKeys: { type: [String], default: [] },
   },
   {
     timestamps: true,

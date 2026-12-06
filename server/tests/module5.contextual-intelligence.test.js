@@ -22,6 +22,15 @@ const {
 const { buildCandidateContext } = require('../modules/interview-orchestrator/context/candidate-context-builder');
 const { createAnswerClassifier, fastPathClassify } = require('../modules/interview-orchestrator/conversation/answer-classifier');
 const { resolveAdaptiveDecision } = require('../modules/interview-orchestrator/adaptive/adaptive-engine');
+const { detectExplicitCommand } = require('../modules/interview-orchestrator/conversation/command-detector');
+
+// These scenarios exercise the deterministic fallback path. They must never call a real
+// LLM over the network, so the provider is explicitly unavailable.
+const OFFLINE_LLM = {
+  generateStructuredJson: async () => {
+    throw new Error('LLM unavailable in deterministic test');
+  },
+};
 const { assembleQuestionResponses } = require('../modules/interview-evaluation/assembly/question-response-assembler');
 const { createAnswerEvaluator } = require('../modules/interview-evaluation/evaluators/answer-evaluator');
 
@@ -225,7 +234,7 @@ describe('Module 5.2 — Contextual Interview Intelligence & Adaptive Questionin
   // TEST 1
   it('1. UNRELATED_HINDI_RESPONSE_PROMPTS_CLARIFICATION: prompts clarification and does not advance stage or complete question', async () => {
     const { intake, blueprint } = await seedContextualSession();
-    const runtime = createInterviewRuntimeService();
+    const runtime = createInterviewRuntimeService({ llmProvider: OFFLINE_LLM });
 
     const created = await runtime.createSession({
       intakeId: intake._id,
@@ -256,7 +265,7 @@ describe('Module 5.2 — Contextual Interview Intelligence & Adaptive Questionin
   // TEST 2
   it('2. PROJECT_DEEP_DIVE_PRESENTS_QUESTION_ON_ACKNOWLEDGEMENT: presents project question on "yes" acknowledgement without skipping stage', async () => {
     const { intake } = await seedContextualSession();
-    const runtime = createInterviewRuntimeService();
+    const runtime = createInterviewRuntimeService({ llmProvider: OFFLINE_LLM });
 
     const created = await runtime.createSession({
       intakeId: intake._id,
@@ -294,7 +303,7 @@ describe('Module 5.2 — Contextual Interview Intelligence & Adaptive Questionin
   // TEST 3
   it('3. NEGATIVE_RESPONSE_ASKS_PREFERENCE: single-word "no" prompts preference clarification without advancing', async () => {
     const { intake } = await seedContextualSession();
-    const runtime = createInterviewRuntimeService();
+    const runtime = createInterviewRuntimeService({ llmProvider: OFFLINE_LLM });
 
     const created = await runtime.createSession({
       intakeId: intake._id,
@@ -388,19 +397,18 @@ describe('Module 5.2 — Contextual Interview Intelligence & Adaptive Questionin
   });
 
   // TEST 7
-  it('7. ANSWER_ENTITY_PROBING_FOLLOWS_UP_DATABASE: fastPath and classifier recognize substantive technical entity answers', async () => {
+  it('7. ANSWER_ENTITY_PROBING_FOLLOWS_UP_DATABASE: substantive technical answers are routed to semantic understanding, not regex', async () => {
     const text = 'In our payment service, we chose PostgreSQL with read replicas to handle relational ACID transactions.';
-    const classification = fastPathClassify(text);
-
-    assert.strictEqual(classification.intent, 'SUBSTANTIVE_ANSWER');
-    assert.strictEqual(classification.relevanceToCurrentQuestion, 'HIGH');
-    assert.strictEqual(classification.detectedLanguage, 'en');
+    // Since module5.interviewer.v3, substantive answers are never classified by regex:
+    // the command detector returns null so the semantic turn planner interprets them.
+    assert.strictEqual(fastPathClassify(text), null);
+    assert.strictEqual(detectExplicitCommand(text), null);
   });
 
   // TEST 8
   it('8. REQUEST_REPEAT_REPEATS_QUESTION: repeat request repeats prompt without marking question completed', async () => {
     const { intake } = await seedContextualSession();
-    const runtime = createInterviewRuntimeService();
+    const runtime = createInterviewRuntimeService({ llmProvider: OFFLINE_LLM });
 
     const created = await runtime.createSession({
       intakeId: intake._id,
@@ -428,7 +436,7 @@ describe('Module 5.2 — Contextual Interview Intelligence & Adaptive Questionin
   // TEST 9
   it('9. REQUEST_SKIP_MARKS_SKIPPED_AND_ADVANCES: skip request records question in skippedQuestionIds and advances', async () => {
     const { intake, blueprint } = await seedContextualSession();
-    const runtime = createInterviewRuntimeService();
+    const runtime = createInterviewRuntimeService({ llmProvider: OFFLINE_LLM });
 
     const created = await runtime.createSession({
       intakeId: intake._id,
@@ -473,7 +481,7 @@ describe('Module 5.2 — Contextual Interview Intelligence & Adaptive Questionin
   // TEST 10
   it('10. SUBSTANTIVE_ANSWER_AFTER_CLARIFICATION_RESUMES: normal progression resumes following substantive response', async () => {
     const { intake } = await seedContextualSession();
-    const runtime = createInterviewRuntimeService();
+    const runtime = createInterviewRuntimeService({ llmProvider: OFFLINE_LLM });
 
     const created = await runtime.createSession({
       intakeId: intake._id,
@@ -506,7 +514,7 @@ describe('Module 5.2 — Contextual Interview Intelligence & Adaptive Questionin
   // TEST 11
   it('11. CONCURRENT_TURNS_IDEMPOTENT: duplicate submissions with same idempotencyKey return cached turn without re-running', async () => {
     const { intake } = await seedContextualSession();
-    const runtime = createInterviewRuntimeService();
+    const runtime = createInterviewRuntimeService({ llmProvider: OFFLINE_LLM });
 
     const created = await runtime.createSession({
       intakeId: intake._id,
@@ -547,7 +555,7 @@ describe('Module 5.2 — Contextual Interview Intelligence & Adaptive Questionin
   // TEST 12
   it('12. REALISTIC_MOCK_BEHAVIOR_PRESERVED: produces concise voice-friendly responses without leaking hidden rubrics', async () => {
     const { intake } = await seedContextualSession();
-    const runtime = createInterviewRuntimeService();
+    const runtime = createInterviewRuntimeService({ llmProvider: OFFLINE_LLM });
 
     const created = await runtime.createSession({
       intakeId: intake._id,
