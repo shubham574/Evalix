@@ -1,5 +1,6 @@
 const { z } = require('zod');
 const env = require('../../../config/env');
+const { withOutputSchema } = require('../../common/llm/output-schema');
 const { mapRequirementInsights } = require('./requirement-summary.service');
 
 const NARRATIVE_PROMPT_VERSION = 'module7.recruiter_narrative.v1';
@@ -156,8 +157,10 @@ const buildRecruiterDecisionSupport = async (
   if (llmProvider) {
     try {
       const res = await llmProvider.generateStructuredJson({
-        systemInstruction:
+        systemInstruction: withOutputSchema(
           'Summarize verified interview assessment facts concisely for a human recruiter. Never make a hiring/rejection recommendation and never invent evidence.',
+          narrativeSchema
+        ),
         userPrompt: JSON.stringify({
           decisionSupportStatus,
           reviewStateLabel,

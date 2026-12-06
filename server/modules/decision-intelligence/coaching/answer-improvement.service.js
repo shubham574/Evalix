@@ -1,5 +1,6 @@
 const { z } = require('zod');
 const env = require('../../../config/env');
+const { withOutputSchema } = require('../../common/llm/output-schema');
 
 const ANSWER_IMPROVEMENT_PROMPT_VERSION = 'module7.answer_improvement.v1';
 
@@ -139,7 +140,7 @@ const buildAnswerImprovementGuidance = async (
   const validQIds = new Set(targets.map((q) => q.questionId));
   try {
     const res = await llmProvider.generateStructuredJson({
-      systemInstruction: [
+      systemInstruction: withOutputSchema([
         'You are an encouraging EVALIX interview coach helping a student improve specific interview answers.',
         'RULES:',
         '1. Never invent or fabricate personal experiences, metrics, or stories for the student.',
@@ -147,7 +148,7 @@ const buildAnswerImprovementGuidance = async (
         '3. Recognise that multiple technically valid explanations exist.',
         '4. Never comment on accent, voice pitch, or appearance.',
         '5. Every item MUST use one of the provided questionIds.',
-      ].join('\n'),
+      ], answerGuidanceLlmSchema),
       userPrompt: JSON.stringify({
         questions: deterministicItems.map((d) => ({
           questionId: d.questionId,

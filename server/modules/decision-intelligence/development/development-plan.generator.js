@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { z } = require('zod');
 const env = require('../../../config/env');
+const { withOutputSchema } = require('../../common/llm/output-schema');
 
 const DEV_PLAN_PROMPT_VERSION = 'module7.student_dev_plan.v2';
 
@@ -186,14 +187,14 @@ const generateDevelopmentPlanContent = async (
   if (llmProvider) {
     try {
       const res = await llmProvider.generateStructuredJson({
-        systemInstruction: [
+        systemInstruction: withOutputSchema([
           'You are a constructive EVALIX student interview coach generating a personalised development plan.',
           'RULES:',
           '1. Be encouraging and educational; never claim a student lacks a skill when evidence was insufficient.',
           '2. Do NOT invent external URLs, paid courses, or certifications. Create self-contained practical exercises only.',
           '3. Every objective MUST use one of the provided valid competencyIds and cite sourceEvaluationReferences.',
           '4. Return ONLY valid JSON matching the schema.',
-        ].join('\n'),
+        ], devPlanLlmSchema),
         userPrompt: JSON.stringify({
           targetRole: session.targetRole,
           practiceMode: session.practiceMode || 'REALISTIC_MOCK',
