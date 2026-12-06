@@ -63,6 +63,19 @@ const coerceNumber = (val) => {
 };
 const RelaxedNumber = z.preprocess((val) => coerceNumber(val), z.number().nullable().default(null));
 
+/**
+ * Enum that tolerates the model's casing/spacing ("calculated", "must have" -> CALCULATED,
+ * MUST_HAVE). Values that still don't match are rejected, unless `fallback` is given: use that
+ * only where the fallback genuinely means "unknown" (e.g. NOT_CALCULATED, UNKNOWN).
+ */
+const NormalizedEnum = (values, { fallback } = {}) =>
+  z.preprocess((val) => {
+    if (val === null || val === undefined) return fallback !== undefined ? fallback : val;
+    const token = typeof val === 'string' ? val.trim().toUpperCase().replace(/[\s-]+/g, '_') : val;
+    if (values.includes(token)) return token;
+    return fallback !== undefined ? fallback : token;
+  }, z.enum(values));
+
 const RelaxedString = z.preprocess((val) => coerceString(val), z.string().nullable().default(null));
 const RelaxedStringArray = z.preprocess((val) => coerceStringArray(val), z.array(z.string()).default([]));
 
@@ -107,8 +120,8 @@ const JdSkillItemSchema = z.preprocess(
   z.object({
     name: z.string().min(1),
     category: z.string().default('TECHNICAL'),
-    requirementType: z.enum(['MUST_HAVE', 'PREFERRED', 'OPTIONAL']).default('MUST_HAVE'),
-    importance: z.enum(['HIGH', 'MEDIUM', 'LOW']).default('MEDIUM'),
+    requirementType: NormalizedEnum(['MUST_HAVE', 'PREFERRED', 'OPTIONAL']).default('MUST_HAVE'),
+    importance: NormalizedEnum(['HIGH', 'MEDIUM', 'LOW']).default('MEDIUM'),
     evidence: z.array(EvidenceItemSchema).default([]),
   })
 );
@@ -134,7 +147,7 @@ const JdResponsibilityItemSchema = z.preprocess(
   },
   z.object({
     text: z.string(),
-    priority: z.enum(['CORE', 'SECONDARY', 'OPTIONAL']).default('CORE'),
+    priority: NormalizedEnum(['CORE', 'SECONDARY', 'OPTIONAL']).default('CORE'),
     evidence: z.array(EvidenceItemSchema).default([]),
   })
 );
@@ -178,4 +191,5 @@ module.exports = {
   coerceStringArray,
   coerceNumber,
   RelaxedNumber,
+  NormalizedEnum,
 };

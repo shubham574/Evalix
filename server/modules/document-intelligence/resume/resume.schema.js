@@ -1,6 +1,6 @@
 const { z } = require('zod');
 const { EvidenceItemSchema } = require('../extraction/extraction.schema');
-const { coerceString, coerceStringArray, RelaxedNumber } = require('../job-description/jd.schema');
+const { coerceString, coerceStringArray, RelaxedNumber, NormalizedEnum } = require('../job-description/jd.schema');
 
 const DATE_PRECISIONS = ['DAY', 'MONTH', 'YEAR', 'OPEN_ENDED', 'UNKNOWN'];
 const SKILL_CLASSIFICATIONS = ['EXPLICIT', 'PROJECT_EVIDENCED', 'INFERRED'];
@@ -48,7 +48,7 @@ const DateFieldSchema = z.preprocess(
   z.object({
     raw: z.string().nullable().default(null),
     normalized: z.string().nullable().default(null),
-    precision: z.enum(DATE_PRECISIONS).default('UNKNOWN'),
+    precision: NormalizedEnum(DATE_PRECISIONS, { fallback: 'UNKNOWN' }).default('UNKNOWN'),
     evidence: z.array(EvidenceItemSchema).default([]),
   })
 );
@@ -122,7 +122,7 @@ const WorkExperienceItemSchema = z.preprocess(
       .array(
         z.object({
           name: z.string(),
-          classification: z.enum(SKILL_CLASSIFICATIONS).default('EXPLICIT'),
+          classification: NormalizedEnum(SKILL_CLASSIFICATIONS).default('EXPLICIT'),
           evidence: z.array(EvidenceItemSchema).default([]),
         })
       )
@@ -151,7 +151,7 @@ const ResumeSkillSchema = z.preprocess(
   z.object({
     name: z.string().min(1),
     category: z.string().default('GENERAL'),
-    classification: z.enum(SKILL_CLASSIFICATIONS).default('EXPLICIT'),
+    classification: NormalizedEnum(SKILL_CLASSIFICATIONS).default('EXPLICIT'),
     context: z.string().nullable().default(null),
     evidence: z.array(EvidenceItemSchema).default([]),
   })
@@ -249,9 +249,9 @@ const ResumeExtractionSchema = z.object({
       derivedFromTimeline: RelaxedNumber,
       unit: z.literal('MONTHS').default('MONTHS'),
       evidence: z.array(EvidenceItemSchema).default([]),
-      calculationStatus: z
-        .enum(['NOT_CALCULATED', 'CALCULATED', 'PARTIAL', 'INSUFFICIENT_DATES'])
-        .default('NOT_CALCULATED'),
+      calculationStatus: NormalizedEnum(['NOT_CALCULATED', 'CALCULATED', 'PARTIAL', 'INSUFFICIENT_DATES'], {
+        fallback: 'NOT_CALCULATED',
+      }).default('NOT_CALCULATED'),
     })
     .default({}),
   workExperience: z.array(WorkExperienceItemSchema).default([]),
