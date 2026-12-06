@@ -43,18 +43,18 @@ export const GeminiLiveArena = ({ session, disclosure, onCompleted, onFallback }
 
   return (
     <div className="flex flex-col flex-1 w-full max-w-4xl mx-auto gap-4 min-h-0">
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#2E2E2E]">
+      <div className="glass rounded-[24px] shadow-sm px-4 py-3 sm:px-5 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-base sm:text-lg font-display font-bold text-white">{session.targetRole || 'Live interview'}</h2>
-          <p className="text-xs font-mono text-[#B5AFA6]">Gemini Live voice · beta</p>
+          <h2 className="text-base sm:text-lg font-display font-normal tracking-[-0.03em] text-text-primary">{session.targetRole || 'Live interview'}</h2>
+          <p className="text-xs font-mono text-text-secondary">Gemini Live voice · beta</p>
         </div>
         <ConnectionStatus state={live.state} />
       </div>
 
       {!started ? (
         <div className="flex flex-col items-center justify-center flex-1 gap-5 text-center">
-          <p className="max-w-lg text-sm text-[#F8F5EF] leading-relaxed">{disclosure}</p>
-          <label className="flex items-center gap-2 text-sm text-[#B5AFA6] cursor-pointer">
+          <p className="max-w-lg text-sm text-text-primary leading-relaxed">{disclosure}</p>
+          <label className="flex items-center gap-2 text-sm text-text-secondary cursor-pointer">
             <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
             I agree to live voice processing for this interview.
           </label>
@@ -63,7 +63,7 @@ export const GeminiLiveArena = ({ session, disclosure, onCompleted, onFallback }
               type="button"
               onClick={handleStart}
               disabled={!consent || busy}
-              className="px-5 py-2.5 rounded-[12px] bg-[#FF6B35] text-[#151515] font-display font-bold text-sm disabled:opacity-40 cursor-pointer"
+              className="px-5 py-2.5 rounded-[12px] bg-text-primary text-bg-surface font-display font-normal text-sm disabled:opacity-40 cursor-pointer"
             >
               {busy ? 'Connecting…' : 'Start live interview'}
             </button>
@@ -71,7 +71,7 @@ export const GeminiLiveArena = ({ session, disclosure, onCompleted, onFallback }
               type="button"
               onClick={handleFallback}
               disabled={busy}
-              className="px-5 py-2.5 rounded-[12px] border border-[#333333] text-[#F8F5EF] text-sm cursor-pointer"
+              className="px-5 py-2.5 rounded-[12px] border border-border-subtle text-text-primary text-sm cursor-pointer"
             >
               Use standard voice
             </button>
@@ -94,7 +94,7 @@ export const GeminiLiveArena = ({ session, disclosure, onCompleted, onFallback }
       )}
 
       {showError && live.state !== VOICE_STATES.COMPLETED && (
-        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-[12px] bg-[#F87171]/10 border border-[#F87171]/40 text-sm text-[#F8F5EF]">
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-[12px] bg-[#F87171]/10 border border-[#F87171]/40 text-sm text-text-primary">
           <span>{live.micError || live.error?.message}</span>
           <button type="button" onClick={handleFallback} disabled={busy} className="px-3 py-1.5 rounded-[10px] border border-[#F87171]/40 text-xs font-mono cursor-pointer">
             Switch to standard voice

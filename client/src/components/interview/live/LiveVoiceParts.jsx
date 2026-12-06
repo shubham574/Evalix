@@ -5,22 +5,22 @@ import { VOICE_STATES, VOICE_STATE_LABELS } from '../../../services/geminiLive/v
 const STATE_COLORS = {
   IDLE: '#6B6B6B',
   CONNECTING: '#FBBF24',
-  CONNECTED: '#C7F36B',
-  LISTENING: '#C7F36B',
+  CONNECTED: '#1D9E4B',
+  LISTENING: '#1D9E4B',
   PROCESSING: '#60A5FA',
   SPEAKING: '#FF6B35',
   INTERRUPTED: '#FBBF24',
   PAUSED: '#B5AFA6',
   RECONNECTING: '#FBBF24',
   ERROR: '#F87171',
-  COMPLETED: '#C7F36B',
+  COMPLETED: '#1D9E4B',
 };
 
 export const ConnectionStatus = ({ state }) => (
   <div
     role="status"
     aria-live="polite"
-    className="flex items-center gap-2 px-3 py-1.5 rounded-[10px] bg-[#1F1F1F] border border-[#333333] text-xs font-mono text-[#F8F5EF]"
+    className="flex items-center gap-2 px-3 py-1.5 rounded-[10px] bg-bg-surface border border-border-subtle text-xs font-mono text-text-primary"
   >
     <span
       className={`inline-block w-2 h-2 rounded-full ${
@@ -36,7 +36,7 @@ export const ConnectionStatus = ({ state }) => (
 export const InterviewAudioVisualizer = ({ micLevel = 0, outputLevel = 0, state }) => {
   const bars = 16;
   const level = state === VOICE_STATES.SPEAKING ? outputLevel : micLevel;
-  const color = state === VOICE_STATES.SPEAKING ? '#FF6B35' : '#C7F36B';
+  const color = state === VOICE_STATES.SPEAKING ? '#FF6B35' : '#1D9E4B';
   return (
     <div className="flex items-end justify-center gap-1 h-16" aria-hidden="true">
       {Array.from({ length: bars }).map((_, i) => {
@@ -57,10 +57,10 @@ export const LiveTranscript = ({ transcript, partial }) => {
     <div key={key} className={`flex ${speaker === 'AI' ? 'justify-start' : 'justify-end'}`}>
       <div
         className={`max-w-[80%] px-3.5 py-2.5 rounded-[12px] text-sm leading-relaxed ${
-          speaker === 'AI' ? 'bg-[#1F1F1F] border border-[#333333] text-[#F8F5EF]' : 'bg-[#FF6B35]/15 border border-[#FF6B35]/30 text-[#F8F5EF]'
+          speaker === 'AI' ? 'bg-bg-surface border border-border-subtle text-text-primary' : 'bg-mint border border-[#1D9E4B]/30 text-text-primary'
         } ${pending ? 'opacity-70 italic' : ''}`}
       >
-        <p className="text-[10px] font-mono uppercase text-[#B5AFA6] mb-1">
+        <p className="text-[10px] font-mono uppercase text-text-secondary mb-1">
           {speaker === 'AI' ? 'Shristi' : 'You'}
           {interrupted ? ' · interrupted' : ''}
         </p>
@@ -90,7 +90,7 @@ const ControlButton = ({ onClick, disabled, label, children, danger = false, act
         ? 'bg-[#F87171]/15 border-[#F87171]/40 text-[#F87171] hover:bg-[#F87171]/25'
         : active
         ? 'bg-[#FBBF24]/15 border-[#FBBF24]/40 text-[#FBBF24]'
-        : 'bg-[#1F1F1F] border-[#333333] text-[#F8F5EF] hover:border-[#FF6B35]'
+        : 'bg-bg-surface border-border-subtle text-text-primary hover:border-text-primary/40'
     }`}
   >
     {children}

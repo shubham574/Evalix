@@ -75,8 +75,14 @@ const planToClassification = (plan) => {
 const HINDI_DEVANAGARI_REGEX = /[ऀ-ॿ]/;
 const HINDI_INTRO_REGEX =
   /(mera\s+naam|maine\s+[a-z]+|mujhe\s+software|meri\s+degree|mera\s+experience|मेरा\s*नाम|मैं\s+|मैंने\s+|मुझे\s+|मेरी\s+)/i;
-const OFF_TOPIC_HINT_REGEX =
-  /(mausam|cricket|khana|samosa|chai|barish|film|movie|gaana|kya\s+haal|ghoomne|party|shadi|papad|मौसम|क्रिकेट|खाना|समोसा|चाय|बारिश|फिल्म|गाना|घूमने)/i;
+// Romanized off-topic terms are word-bounded and limited to words that are not common in
+// technical English ("movie", "film", "party" are left to semantic understanding:
+// "movie recommendation engine", "third-party API").
+const HINDI_OFF_TOPIC_REGEX =
+  /\b(mausam|cricket|khana|samosa|chai|barish|gaana|kya\s+haal|kuch\s+bhi|ghoomne|dost|shadi|papad)\b/i;
+// Devanagari has no \w word boundaries in JS regex; substring matching is safe for it.
+const DEVANAGARI_OFF_TOPIC_REGEX = /(मौसम|क्रिकेट|खाना|समोसा|चाय|बारिश|फिल्म|गाना|दोस्त|घूमने)/i;
+const looksOffTopic = (text) => HINDI_OFF_TOPIC_REGEX.test(text) || DEVANAGARI_OFF_TOPIC_REGEX.test(text);
 const DONT_KNOW_REGEX =
   /^(i\s+(really\s+)?(don't|do not|dont)\s+know|no\s+idea|not\s+sure|i'?m\s+not\s+sure|i\s+have\s+no\s+idea|i\s+haven'?t\s+(worked|used|done)|never\s+(worked|used))/i;
 
@@ -108,9 +114,9 @@ const heuristicFallbackClassify = (text) => {
   const words = trimmed.split(/\s+/).filter(Boolean);
   const isHindiScript = HINDI_DEVANAGARI_REGEX.test(trimmed);
   const hasIntro = HINDI_INTRO_REGEX.test(trimmed);
-  const looksOffTopic = OFF_TOPIC_HINT_REGEX.test(trimmed);
+  const offTopic = looksOffTopic(trimmed);
 
-  if (looksOffTopic && !hasIntro) {
+  if (offTopic && !hasIntro) {
     return buildFallbackClassification('OFF_TOPIC', 'OFF_TOPIC', 'COMPLETE', 'Likely unrelated to the interview question', {
       language: isHindiScript || /[a-z]/i.test(trimmed) ? 'hi' : 'en',
     });
@@ -134,15 +140,21 @@ const heuristicFallbackClassify = (text) => {
 };
 
 /**
- * Backward-compatible fast path: returns a classification only for explicit short commands
- * and acknowledgements; returns null for anything that needs semantic understanding.
+ * Backward-compatible fast path: returns a classification only for explicit short commands,
+ * acknowledgements and clearly unrelated Hindi/Hinglish small talk; returns null for anything
+ * that needs semantic understanding. (The live turn pipeline uses detectCommand + the planner.)
  */
 const fastPathClassify = (text) => {
   const trimmed = String(text || '').trim();
   if (!trimmed) {
     return buildFallbackClassification('UNCLEAR', 'OFF_TOPIC', 'EMPTY', 'Empty transcript', { confidence: 1 });
   }
-  return detectExplicitCommand(trimmed);
+  const command = detectExplicitCommand(trimmed);
+  if (command) return command;
+  if (looksOffTopic(trimmed) && !HINDI_INTRO_REGEX.test(trimmed)) {
+    return buildFallbackClassification('OFF_TOPIC', 'OFF_TOPIC', 'COMPLETE', 'Unrelated small talk', { language: 'hi', confidence: 0.9 });
+  }
+  return null;
 };
 
 const createAnswerClassifier = () => ({

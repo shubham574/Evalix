@@ -1,4 +1,4 @@
-const { GeminiExtractionProvider } = require('../../document-intelligence/providers/llm.provider');
+const { createLlmProvider } = require('../../common/llm/provider-factory');
 const { resolveTargetDifficulty } = require('../templates/interview-template.registry');
 const { GeneratedQuestionsLlmSchema } = require('./question.schema');
 const { buildSystemDesignSlots } = require('./system-design-slots');
@@ -292,7 +292,7 @@ const generateQuestionsForBlueprint = async ({
 
   if (llmSlots.length > 0) {
     try {
-      const provider = llmProvider || new GeminiExtractionProvider();
+      const provider = llmProvider || createLlmProvider();
       const minimizedFacts = reviewedFacts
         .filter((f) => !f.excludedByCandidate && ['PROJECT', 'EMPLOYMENT', 'SKILL', 'ACHIEVEMENT'].includes(f.factType))
         .slice(0, 20)
