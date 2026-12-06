@@ -71,14 +71,14 @@ const textToPdfFile = (text, name = 'job-description.pdf') => {
   return new File([pdf], name, { type: 'application/pdf' });
 };
 
-const pollUntil = async (fn, isDone, { intervalMs = 1500, timeoutMs = 180000 } = {}) => {
+const pollUntil = async (fn, isDone, { intervalMs = 1500, timeoutMs = 180000, step = 'pipeline step' } = {}) => {
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
     const res = await fn();
     if (isDone(res)) return res;
     await new Promise((r) => setTimeout(r, intervalMs));
   }
-  throw new Error('Operation timed out while waiting for pipeline step.');
+  throw new Error(`Timed out after ${Math.round(timeoutMs / 1000)}s waiting for ${step}. Please try again.`);
 };
 
 // ─── Shristi Hybrid TTS Hook (Gemini Audio + Browser Web Speech API fallback) ─
@@ -1265,7 +1265,10 @@ const LiveInterview = () => {
             );
           }
           return ['COMPLETED', 'COMPLETED_WITH_WARNINGS'].includes(s?.status);
-        }
+        },
+        // Resume extraction is one or more ~30-60s LLM calls plus server-side retries; failures
+        // above end the wait early, so a longer ceiling only matters for slow-but-healthy runs.
+        { timeoutMs: 360000, step: 'resume & job description extraction' }
       );
 
       setPipelineStatus('Module 3: Analyzing candidate fit & competency gaps...');
@@ -1275,7 +1278,8 @@ const LiveInterview = () => {
         (s) => {
           if (s?.status === 'FAILED') throw new Error(s?.error || 'Candidate analysis failed.');
           return ['AWAITING_CANDIDATE_REVIEW', 'READY_FOR_INTERVIEW_PLANNING', 'NEEDS_REVIEW', 'PARTIALLY_COMPLETED'].includes(s?.status);
-        }
+        },
+        { step: 'candidate analysis' }
       );
       // Skip manual claim review: accept extracted profile as-is so the blueprint can be planned.
       await evalixV1.completeCandidateReview(intakeId);
@@ -1289,7 +1293,8 @@ const LiveInterview = () => {
         (s) => {
           if (s?.status === 'FAILED') throw new Error(s?.error || 'Blueprint generation failed.');
           return ['READY', 'NEEDS_REVIEW'].includes(s?.status);
-        }
+        },
+        { step: 'interview blueprint generation' }
       );
 
       const bp = await evalixV1.getCurrentBlueprint(intakeId);
@@ -1340,7 +1345,8 @@ const LiveInterview = () => {
         (s) =>
           ['COMPLETED', 'COMPLETED_WITH_WARNINGS', 'INSUFFICIENT_COVERAGE', 'NEEDS_REVIEW'].includes(
             s?.status
-          )
+          ),
+        { step: 'interview evaluation' }
       );
       const report = await evalixV1.getEvaluationReport(targetSessionId);
       setEvaluationReport(report);

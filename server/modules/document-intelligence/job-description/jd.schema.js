@@ -47,6 +47,22 @@ const coerceStringArray = (arr) => {
   return result;
 };
 
+/**
+ * Models sometimes emit numbers as strings ("48", " 36.0 "). Accept a plain numeric string;
+ * anything else that is not a finite number (e.g. "4 years", "") becomes null (unknown) rather
+ * than a guessed value.
+ */
+const coerceNumber = (val) => {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+  if (typeof val === 'string') {
+    const t = val.trim();
+    return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : null;
+  }
+  return null;
+};
+const RelaxedNumber = z.preprocess((val) => coerceNumber(val), z.number().nullable().default(null));
+
 const RelaxedString = z.preprocess((val) => coerceString(val), z.string().nullable().default(null));
 const RelaxedStringArray = z.preprocess((val) => coerceStringArray(val), z.array(z.string()).default([]));
 
@@ -135,8 +151,8 @@ const JobDescriptionExtractionSchema = z.object({
       jobTitle: EvidencedValueSchema(z.string()).default({ value: null, evidence: [] }),
       companyName: EvidencedValueSchema(z.string()).default({ value: null, evidence: [] }),
       seniorityLevel: EvidencedValueSchema(z.string()).default({ value: null, evidence: [] }),
-      minimumExperienceMonths: EvidencedValueSchema(z.number()).default({ value: null, evidence: [] }),
-      maximumExperienceMonths: EvidencedValueSchema(z.number()).default({ value: null, evidence: [] }),
+      minimumExperienceMonths: EvidencedValueSchema(RelaxedNumber).default({ value: null, evidence: [] }),
+      maximumExperienceMonths: EvidencedValueSchema(RelaxedNumber).default({ value: null, evidence: [] }),
       employmentType: RelaxedString,
       location: RelaxedString,
       workArrangement: RelaxedString,
@@ -160,4 +176,6 @@ module.exports = {
   JobDescriptionExtractionSchema,
   coerceString,
   coerceStringArray,
+  coerceNumber,
+  RelaxedNumber,
 };

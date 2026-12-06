@@ -1,6 +1,6 @@
 const { z } = require('zod');
 const { EvidenceItemSchema } = require('../extraction/extraction.schema');
-const { coerceString, coerceStringArray } = require('../job-description/jd.schema');
+const { coerceString, coerceStringArray, RelaxedNumber } = require('../job-description/jd.schema');
 
 const DATE_PRECISIONS = ['DAY', 'MONTH', 'YEAR', 'OPEN_ENDED', 'UNKNOWN'];
 const SKILL_CLASSIFICATIONS = ['EXPLICIT', 'PROJECT_EVIDENCED', 'INFERRED'];
@@ -245,8 +245,8 @@ const ResumeExtractionSchema = z.object({
   professionalHeadline: EvidencedStringSchema.default({ value: null, evidence: [] }),
   totalExperience: z
     .object({
-      reportedByCandidate: z.number().nullable().default(null),
-      derivedFromTimeline: z.number().nullable().default(null),
+      reportedByCandidate: RelaxedNumber,
+      derivedFromTimeline: RelaxedNumber,
       unit: z.literal('MONTHS').default('MONTHS'),
       evidence: z.array(EvidenceItemSchema).default([]),
       calculationStatus: z
