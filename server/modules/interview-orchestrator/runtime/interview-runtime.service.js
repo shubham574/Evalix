@@ -23,6 +23,7 @@ const {
   initializeStageProgress,
   getCurrentStage,
   getNextStage,
+  advanceStage,
   isOpeningOrGreetingStage,
 } = require('./stage-manager');
 const {
@@ -49,6 +50,7 @@ const {
   initializeSessionMemory,
   getSessionMemory,
   updateSessionMemoryAfterTurn,
+  updateSessionMemoryAfterTurns,
 } = require('../memory/memory.service');
 const { createInterviewerAgent } = require('../conversation/interviewer.agent');
 const {
@@ -61,6 +63,8 @@ const { recordTtsInterruption } = require('../voice/interruption-handler');
 const { CandidateJobAnalysis } = require('../../candidate-intelligence/analysis/candidateJobAnalysis.model');
 const { buildCandidateContext } = require('../context/candidate-context-builder');
 const { createAnswerClassifier } = require('../conversation/answer-classifier');
+const contextCache = require('../context/session-context-cache');
+const candidateMemory = require('../../candidate-memory');
 const { startTimer } = require('../../common/observability/metrics');
 const { applyAdaptiveAction, progressionUpdateFields } = require('./state-transitions');
 const {
@@ -190,7 +194,11 @@ const createInterviewRuntimeService = ({
       // Weak signals ("yes", "no", "hmm") depend on context and go to the semantic planner
       // whenever a question is active.
       const command = classifier.detectCommand(transcript);
-      if (command && (command.commandStrength === 'STRONG' || !currentQuestion)) return command;
+      // "What do you mean?" needs a genuine rephrasing of the active question, which only the
+      // planner can produce; the deterministic path (also its LLM-failure fallback) can only
+      // echo the question back verbatim.
+      const needsSemanticRephrase = command?.intent === 'REQUEST_CLARIFICATION' && Boolean(currentQuestion);
+      if (command && !needsSemanticRephrase && (command.commandStrength === 'STRONG' || !currentQuestion)) return command;
       return { intent: PENDING_SEMANTIC_PLAN, requiresClarification: false, command: command || null };
     },
   };
@@ -272,6 +280,10 @@ const createInterviewRuntimeService = ({
       outboxStatus: 'PENDING_DISPATCH',
       occurredAt: new Date(),
     };
+
+    // Long-term memory consolidation job, created in the SAME transaction as the completion
+    // event (transactional outbox): a completed session can never miss its consolidation.
+    await candidateMemory.requestFinalConsolidation(session, dbSession);
 
     if (dbSession) {
       const created = await InterviewEvent.create([doc], { session: dbSession });
@@ -371,8 +383,9 @@ const createInterviewRuntimeService = ({
 
     // Verified candidate background for persistent memory (best effort; never blocks creation).
     let sessionCandidateContext = null;
+    let analysisForMemory = null;
     try {
-      const analysisForMemory = blueprintDoc.candidateAnalysisId
+      analysisForMemory = blueprintDoc.candidateAnalysisId
         ? await CandidateJobAnalysis.findById(blueprintDoc.candidateAnalysisId).lean()
         : null;
       sessionCandidateContext = buildCandidateContext({
@@ -383,6 +396,17 @@ const createInterviewRuntimeService = ({
     } catch (_) {
       sessionCandidateContext = null;
     }
+
+    // Candidate Intelligence Model: relevant, evidence-backed memory from this candidate's
+    // EARLIER interviews (bounded). Retrieved once here, before the transaction, and stored in
+    // SessionMemory so the text planner, Gemini Live and Redis working memory all share it.
+    // null when CIM is disabled, the candidate is new, or retrieval fails (never blocks).
+    const longTermContext = await candidateMemory.buildLongTermContextForNewSession({
+      userId,
+      blueprint: effectiveBlueprint,
+      analysisDoc: analysisForMemory,
+      targetRole: effectiveBlueprint.targetRole || intake.targetRole,
+    });
 
     const createdSession = await withTransaction(async (dbSession) => {
       // Lock the blueprint for session immutability
@@ -428,7 +452,7 @@ const createInterviewRuntimeService = ({
         ? await InterviewSession.create([sessionDoc], { session: dbSession })
         : [await InterviewSession.create(sessionDoc)];
 
-      await initializeSessionMemory(session, effectiveBlueprint, dbSession, { candidateContext: sessionCandidateContext });
+      await initializeSessionMemory(session, effectiveBlueprint, dbSession, { candidateContext: sessionCandidateContext, longTermContext });
 
       const events = [
         {
@@ -504,10 +528,22 @@ const createInterviewRuntimeService = ({
     const internalBlueprint = getEffectiveBlueprintForSession(session, rawInternalBlueprint);
     const now = new Date();
 
-    const currentStage = getCurrentStage(session);
-    const firstQuestion = currentStage
+    let currentStage = getCurrentStage(session);
+    let firstQuestion = currentStage
       ? getNextUnaskedQuestion(session, internalBlueprint, currentStage.stageId)
       : internalBlueprint.questionPlan?.[0] || null;
+
+    // Guided practice works question by question (/attempts, /hint, /continue) and has no
+    // conversational turn to leave an introduction stage, so a question-less first stage
+    // (e.g. INTRODUCTION) would leave it with no current question forever. Skip such stages.
+    if (session.practiceMode === 'GUIDED_PRACTICE') {
+      while (!firstQuestion && currentStage) {
+        const { nextStage } = advanceStage(session, now);
+        if (!nextStage) break;
+        currentStage = nextStage;
+        firstQuestion = getNextUnaskedQuestion(session, internalBlueprint, currentStage.stageId);
+      }
+    }
 
     let openingText = `Welcome to your ${session.targetRole} interview! Please take a comfortable breath — there is zero rush today. Let's begin with our opening: `;
     let turnType = 'OPENING';
@@ -588,6 +624,8 @@ const createInterviewRuntimeService = ({
             stateVersion: session.stateVersion,
             askedQuestionIds: session.askedQuestionIds,
             coveredCompetencyIds: session.coveredCompetencyIds,
+            currentStageId: session.currentStageId,
+            currentStageIndex: session.currentStageIndex,
             currentQuestionId: session.currentQuestionId,
             currentQuestionIndex: session.currentQuestionIndex,
             currentFollowUpCount: session.currentFollowUpCount,
@@ -625,7 +663,7 @@ const createInterviewRuntimeService = ({
         ? await InterviewTurn.create([turnDoc], { session: dbSession })
         : [await InterviewTurn.create(turnDoc)];
 
-      await updateSessionMemoryAfterTurn(
+      const openingMemory = await updateSessionMemoryAfterTurn(
         session._id,
         {
           turnNumber: 1,
@@ -674,8 +712,10 @@ const createInterviewRuntimeService = ({
         await InterviewEvent.create(events);
       }
 
-      return { session: savedStartSession, openingTurn };
+      return { session: savedStartSession, openingTurn, openingMemory };
     });
+
+    void candidateMemory.afterTurnCommitted({ session: updatedSession.session, memory: updatedSession.openingMemory });
 
     return {
       session: updatedSession.session,
@@ -1141,13 +1181,39 @@ const createInterviewRuntimeService = ({
     }
 
     const stopContextTimer = startTimer('interview.turn.context', { sessionId: session.sessionId });
-    const blueprintDoc = await InterviewBlueprint.findById(session.blueprintId);
-    if (!blueprintDoc) {
+    // Immutable context (locked blueprint, analysis snapshot) comes from the in-process cache;
+    // mutable memory is always read fresh. The independent reads run in parallel.
+    const loadBlueprint = async () => {
+      const doc = await InterviewBlueprint.findById(session.blueprintId);
+      return doc ? toInternalOrchestratorBlueprint(doc) : null;
+    };
+    const loadAnalysis = async () => {
+      if (session.candidateAnalysisId) {
+        const byId = await contextCache.getOrLoad(contextCache.analysisKey(session.candidateAnalysisId), () =>
+          CandidateJobAnalysis.findById(session.candidateAnalysisId).lean()
+        );
+        if (byId) return byId;
+      }
+      if (!session.intakeId) return null;
+      // Latest analysis for the intake (previously unsorted, so it could pick an old version).
+      return CandidateJobAnalysis.findOne({ intakeId: session.intakeId }).sort({ createdAt: -1 }).lean();
+    };
+    const bpKey = contextCache.blueprintKey(session);
+    let memorySource = 'mongo';
+    const [rawInternalBlueprint, memory, analysisDoc] = await Promise.all([
+      bpKey ? contextCache.getOrLoad(bpKey, loadBlueprint) : loadBlueprint(),
+      // Working memory: Redis when provably current for this (stateVersion, totalTurnCount),
+      // MongoDB otherwise. Never stale, never fatal.
+      candidateMemory.getWorkingMemory(session).then((wm) => {
+        memorySource = wm.source;
+        return wm.memory;
+      }),
+      loadAnalysis(),
+    ]);
+    if (!rawInternalBlueprint) {
       throw new ApiError(404, 'Interview blueprint not found');
     }
-    const rawInternalBlueprint = toInternalOrchestratorBlueprint(blueprintDoc);
     const internalBlueprint = getEffectiveBlueprintForSession(session, rawInternalBlueprint);
-    const memory = await getSessionMemory(session._id);
 
     const currentStage = getCurrentStage(session);
     const currentQuestion = findQuestionById(internalBlueprint, session.currentQuestionId);
@@ -1159,17 +1225,9 @@ const createInterviewRuntimeService = ({
     const followUpPolicy = getFollowUpPolicy(internalBlueprint, currentQuestion?.questionId);
     const timeSnapshot = getTimeSnapshot(session, now);
 
-    // Load candidate intelligence analysis snapshot for contextual grounding
-    let analysisDoc = null;
-    if (session.candidateAnalysisId) {
-      analysisDoc = await CandidateJobAnalysis.findById(session.candidateAnalysisId).lean();
-    }
-    if (!analysisDoc && session.intakeId) {
-      analysisDoc = await CandidateJobAnalysis.findOne({ intakeId: session.intakeId }).lean();
-    }
     const candidateContext = buildCandidateContext({ session, internalBlueprint, analysisDoc });
 
-    stopContextTimer();
+    stopContextTimer({ memorySource });
 
     const currentQuestionId = currentQuestion?.questionId || null;
     const previousFollowUps = (memory?.askedFollowUps || [])
@@ -1369,8 +1427,10 @@ const createInterviewRuntimeService = ({
         ? await InterviewTurn.create(turnsToCreate, { session: dbSession, ordered: true })
         : await InterviewTurn.create(turnsToCreate);
 
-      await updateSessionMemoryAfterTurn(
+      // Candidate answer + AI reply applied with one memory read and one save.
+      const memoryAfterCommit = await updateSessionMemoryAfterTurns(
         session._id,
+        [
         {
           turnNumber: candidateTurnNumber,
           speaker: 'CANDIDATE',
@@ -1386,11 +1446,6 @@ const createInterviewRuntimeService = ({
           answerUnderstanding: resolved.answerUnderstanding || null,
           difficultyAdjustment: resolved.difficultyAdjustment || null,
         },
-        dbSession
-      );
-
-      await updateSessionMemoryAfterTurn(
-        session._id,
         {
           turnNumber: aiTurnNumber,
           speaker: 'AI',
@@ -1403,6 +1458,7 @@ const createInterviewRuntimeService = ({
           followUpType: resolved.followUpType,
           isCoreQuestion: isNewCoreQuestion,
         },
+        ],
         dbSession
       );
 
@@ -1473,6 +1529,7 @@ const createInterviewRuntimeService = ({
         savedSession: lockedSession,
         candTurn: createdTurns[0],
         aiTurn: createdTurns[1],
+        memoryAfterCommit,
       };
     });
     } catch (err) {
@@ -1511,6 +1568,14 @@ const createInterviewRuntimeService = ({
         tts: null,
       };
     }
+
+    // After the commit only: publish working memory (Redis) and trigger long-term memory
+    // consolidation when due. Not awaited: the candidate's reply never waits on either.
+    void candidateMemory.afterTurnCommitted({
+      session: transactionResult.savedSession,
+      memory: transactionResult.memoryAfterCommit,
+      strategy: { action: resolved.action, followUpType: resolved.followUpType || 'NONE' },
+    });
 
     return {
       idempotentReplay: false,

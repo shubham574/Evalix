@@ -135,6 +135,7 @@ class GeminiProvider {
    * @param {number} [options.temperature]
    * @param {number} [options.maxOutputTokens]
    * @param {string} [options.metricName] - metric prefix for latency recording
+   * @param {string} [options.thinkingLevel] - Gemini thinking level (e.g. 'LOW'); unset = model default
    */
   constructor({
     apiKey = process.env.GEMINI_API_KEY,
@@ -146,6 +147,7 @@ class GeminiProvider {
     temperature = 0.1,
     maxOutputTokens = 8192,
     metricName = 'llm',
+    thinkingLevel = null,
   } = {}) {
     this.providerName = 'gemini';
     this.apiKey = apiKey;
@@ -157,6 +159,7 @@ class GeminiProvider {
     this.temperature = temperature;
     this.maxOutputTokens = maxOutputTokens;
     this.metricName = metricName;
+    this.thinkingLevel = thinkingLevel || null;
   }
 
   assertConfigured(signal) {
@@ -240,6 +243,7 @@ class GeminiProvider {
               responseMimeType: 'application/json',
               temperature: temperature ?? this.temperature,
               maxOutputTokens: maxOutputTokens ?? this.maxOutputTokens,
+              ...(this.thinkingLevel ? { thinkingConfig: { thinkingLevel: this.thinkingLevel } } : {}),
               abortSignal: controller.signal,
             },
           });
@@ -297,6 +301,7 @@ class GeminiProvider {
               ...(systemInstruction ? { systemInstruction } : {}),
               temperature: temperature ?? this.temperature,
               maxOutputTokens: maxOutputTokens ?? this.maxOutputTokens,
+              ...(this.thinkingLevel ? { thinkingConfig: { thinkingLevel: this.thinkingLevel } } : {}),
               abortSignal: controller.signal,
             },
           });
@@ -339,6 +344,7 @@ class GeminiProvider {
           ...(responseMimeType ? { responseMimeType } : {}),
           temperature: temperature ?? this.temperature,
           maxOutputTokens: maxOutputTokens ?? this.maxOutputTokens,
+              ...(this.thinkingLevel ? { thinkingConfig: { thinkingLevel: this.thinkingLevel } } : {}),
           abortSignal: controller.signal,
         },
       });

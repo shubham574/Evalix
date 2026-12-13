@@ -13,10 +13,20 @@ exports.submitAssessment = asyncHandler(async (req, res, next) => {
     return next(new ApiError(400, 'Please provide mcqSetId, answers, and timeTaken'));
   }
 
-  const mcqSet = await MCQ.findById(mcqSetId);
+  // Ownership: a user may only submit against their own MCQ set (previously any id was accepted).
+  const mcqSet = await MCQ.findOne({ _id: mcqSetId, userId: req.auth.userId });
 
   if (!mcqSet) {
     return next(new ApiError(404, 'MCQ set not found'));
+  }
+  if (!Array.isArray(answers)) {
+    return next(new ApiError(400, 'answers must be an array'));
+  }
+  const invalid = answers.some(
+    (a) => !Number.isInteger(a?.questionIndex) || !mcqSet.questions[a.questionIndex]
+  );
+  if (invalid) {
+    return next(new ApiError(400, 'Invalid questionIndex in answers'));
   }
 
   // Calculate score

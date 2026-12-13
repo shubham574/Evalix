@@ -1,4 +1,5 @@
 const AppError = require('../../common/errors/AppError');
+const env = require('../../../config/env');
 const { ResumeExtractionSchema } = require('./resume.schema');
 const {
   RESUME_PROMPT_VERSION,
@@ -28,17 +29,20 @@ const extractResumeIntelligence = async ({
   }
 
   const chunks = chunkParsedBlocks(parsedDoc.blocks);
-  const chunkResults = [];
   let totalTokens = 0;
   let providerName = null;
   let modelName = null;
 
-  for (let i = 0; i < chunks.length; i++) {
+  const throwIfAborted = () => {
     if (signal?.aborted) {
       const err = new Error('Extraction aborted due to lease loss');
       err.code = 'LEASE_LOST';
       throw err;
     }
+  };
+
+  const extractChunk = async (i) => {
+    throwIfAborted();
     const formattedBlocks = formatBlocksForPrompt(chunks[i]);
     const userPrompt = buildResumeExtractionPrompt({
       documentId: parsedDoc.documentId,
@@ -70,9 +74,23 @@ const extractResumeIntelligence = async ({
       const msg = zodParsed.error.issues.map((iss) => `${iss.path.join('.')}: ${iss.message}`).join('; ');
       throw new AppError(422, `Resume extraction failed schema validation: ${msg}`, 'EXTRACTION_SCHEMA_INVALID');
     }
+    return zodParsed.data;
+  };
 
-    chunkResults.push(zodParsed.data);
-  }
+  // Chunks are independent LLM calls, and each takes tens of seconds (the output is large), so
+  // run them concurrently instead of one after another. Results keep chunk order for the merge.
+  const chunkResults = new Array(chunks.length);
+  const concurrency = Math.max(1, Math.min(env.DOCUMENT_EXTRACTION_CHUNK_CONCURRENCY, chunks.length));
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (next < chunks.length) {
+        const i = next++;
+        chunkResults[i] = await extractChunk(i);
+      }
+    })
+  );
+  throwIfAborted();
 
   const merged = mergeResumeExtractions(chunkResults);
   const { validated, warnings } = validateExtractionEvidence(merged, parsedDoc);

@@ -65,6 +65,9 @@ const mergeResumeExtractions = (extractions) => {
   if (extractions.length === 1) return extractions[0];
 
   const base = JSON.parse(JSON.stringify(extractions[0]));
+  // Zod 4 returns a `.default({})` object as-is (inner defaults are not applied), so a chunk whose
+  // model output omitted the section has no arrays here.
+  base.additionalInformation = base.additionalInformation || {};
   const seenSkills = new Set(base.skills.map((s) => s.name.toLowerCase()));
   const seenProjects = new Set(base.projects.map((p) => p.name.toLowerCase()));
   const seenEdu = new Set(
@@ -130,17 +133,17 @@ const mergeResumeExtractions = (extractions) => {
     }
 
     base.additionalInformation.languages = [
-      ...new Set([...base.additionalInformation.languages, ...(next.additionalInformation?.languages || [])]),
+      ...new Set([...(base.additionalInformation.languages || []), ...(next.additionalInformation?.languages || [])]),
     ];
     base.additionalInformation.leadershipExperience = [
       ...new Set([
-        ...base.additionalInformation.leadershipExperience,
+        ...(base.additionalInformation.leadershipExperience || []),
         ...(next.additionalInformation?.leadershipExperience || []),
       ]),
     ];
     base.additionalInformation.domainExperience = [
       ...new Set([
-        ...base.additionalInformation.domainExperience,
+        ...(base.additionalInformation.domainExperience || []),
         ...(next.additionalInformation?.domainExperience || []),
       ]),
     ];

@@ -244,9 +244,9 @@ export class GeminiLiveClient {
         this.setState(VOICE_STATES.INTERRUPTED);
         this.suppressAudioUntilTurnEnd = false;
       },
-      onInputTranscript: (text) => {
+      onInputTranscript: (text, finished) => {
         this.mark('firstInputTranscript');
-        this.transcripts.addInput(text);
+        this.transcripts.addInput(text, Boolean(finished));
         this.cb.onTranscript({ speaker: 'CANDIDATE', text: this.transcripts.pendingText('CANDIDATE'), final: false });
         if (this.state !== VOICE_STATES.SPEAKING) this.setState(VOICE_STATES.LISTENING);
       },

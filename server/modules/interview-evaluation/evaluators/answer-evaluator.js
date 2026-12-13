@@ -6,6 +6,7 @@ const { loadRubricForQuestion } = require('../rubric/rubric-loader');
 const { validateRubric } = require('../rubric/rubric-validator');
 const { validateEvidenceReferences } = require('../evidence/evidence-validator');
 const { classifyEvidenceSupport } = require('../evidence/evidence-quality.service');
+const { withOutputSchema } = require('../../common/llm/output-schema');
 
 const EVALUATOR_PROMPT_VERSION = 'module6.answer_evaluator.v1';
 
@@ -223,7 +224,7 @@ const createAnswerEvaluator = ({ llmProvider = null } = {}) => {
 
     const startedAt = Date.now();
     const llmRes = await provider.generateStructuredJson({
-      systemInstruction: buildSystemInstruction(),
+      systemInstruction: withOutputSchema(buildSystemInstruction(), llmQuestionEvalSchema),
       userPrompt,
       requestId: `eval_${questionAssembly.questionId}`,
     });

@@ -2,6 +2,7 @@ const express = require('express');
 const multer = require('multer');
 const { transcribeAudio, generateSpeech } = require('../controllers/transcription.controller');
 const { protect } = require('../middleware/auth');
+const { voiceLimiter } = require('../middleware/rateLimiter');
 
 const router = express.Router();
 
@@ -29,7 +30,18 @@ const upload = multer({
   },
 });
 
-router.post('/', protect, upload.single('audio'), transcribeAudio);
-router.post('/tts', generateSpeech);
+// TTS text is capped: Shristi's replies are a few sentences; anything longer is abuse of the
+// paid ElevenLabs / Gemini keys.
+const MAX_TTS_CHARS = 2000;
+const capTtsText = (req, res, next) => {
+  if (typeof req.body?.text === 'string' && req.body.text.length > MAX_TTS_CHARS) {
+    return res.status(413).json({ success: false, message: `TTS text exceeds ${MAX_TTS_CHARS} characters` });
+  }
+  return next();
+};
+
+router.post('/', protect, voiceLimiter, upload.single('audio'), transcribeAudio);
+// Previously unauthenticated: an open proxy that spent the server's paid TTS keys.
+router.post('/tts', protect, voiceLimiter, capTtsText, generateSpeech);
 
 module.exports = router;

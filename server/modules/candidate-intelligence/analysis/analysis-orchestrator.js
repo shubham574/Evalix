@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { JOB_QUEUES, wakeQueue } = require('../../common/jobs/job-wake');
 const env = require('../../../config/env');
 const AppError = require('../../common/errors/AppError');
 const { withTransaction } = require('../../common/db/transaction');
@@ -142,6 +143,7 @@ const enqueueCandidateAnalysis = async (intakeId, { userId = null, requeueFailed
     maximumAttempts: env.CANDIDATE_INTELLIGENCE_MAX_ATTEMPTS,
     nextAttemptAt: new Date(),
   }, { requeueFailed });
+  wakeQueue(JOB_QUEUES.CANDIDATE_ANALYSIS); // claim now rather than on the next worker poll
 
   return {
     reused: false,

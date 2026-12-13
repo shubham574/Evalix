@@ -11,6 +11,15 @@ const {
 
 const { hasRecruiterAuthority } = require('../../middleware/auth');
 
+/**
+ * Recruiter access scope for this request (truthy when the caller may act as a recruiter):
+ *  - `true`       trusted internal caller (orchestrator token, or test auth in tests): any session
+ *  - `{ orgId }`  a Clerk org recruiter/admin: ONLY sessions belonging to that organisation
+ *  - `false`      candidate access (own sessions only)
+ *
+ * Before this scoping an `org:admin` of ANY organisation — a role Clerk grants to whoever
+ * creates an org — could read every candidate's evaluation, report and transcript.
+ */
 const isRecruiterRequest = (req) => {
   const provided = String(req.headers['x-internal-orchestrator-token'] || '');
   const expected = String(env.INTERNAL_ORCHESTRATOR_SECRET || '');
@@ -21,9 +30,6 @@ const isRecruiterRequest = (req) => {
       return true;
     }
   }
-  if (hasRecruiterAuthority(req.auth)) {
-    return true;
-  }
   const roleHeader = String(req.headers['x-user-role'] || '').toUpperCase();
   if (
     process.env.NODE_ENV !== 'production' &&
@@ -31,6 +37,9 @@ const isRecruiterRequest = (req) => {
     (roleHeader === 'RECRUITER' || roleHeader === 'REVIEWER' || roleHeader === 'ADMIN')
   ) {
     return true;
+  }
+  if (hasRecruiterAuthority(req.auth)) {
+    return req.auth.isTestAuth === true ? true : { orgId: req.auth.orgId };
   }
   return false;
 };
@@ -191,7 +200,7 @@ exports.retryEvaluation = asyncHandler(async (req, res) => {
   const { run, job } = await service.createEvaluationRunAndJob({
     sessionIdOrUuid: req.params.sessionId,
     userId: req.auth.userId,
-    isRecruiter: true,
+    isRecruiter: isRecruiterRequest(req) || false,
     retryReason: req.body.retryReason,
     forceNewVersion: true,
   });
@@ -211,6 +220,7 @@ exports.retryEvaluation = asyncHandler(async (req, res) => {
 exports.submitReview = asyncHandler(async (req, res) => {
   const { run, reviewEvent } = await service.submitHumanReview({
     evaluationId: req.params.evaluationId,
+    recruiterScope: isRecruiterRequest(req),
     reviewerId: req.auth.userId,
     targetType: req.body.targetType,
     targetId: req.body.targetId,
@@ -233,6 +243,7 @@ exports.submitReview = asyncHandler(async (req, res) => {
 exports.getReviewHistory = asyncHandler(async (req, res) => {
   const { run, events } = await service.getHumanReviewHistory({
     evaluationId: req.params.evaluationId,
+    recruiterScope: isRecruiterRequest(req),
   });
 
   res.status(200).json({

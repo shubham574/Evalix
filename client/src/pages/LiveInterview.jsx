@@ -71,14 +71,14 @@ const textToPdfFile = (text, name = 'job-description.pdf') => {
   return new File([pdf], name, { type: 'application/pdf' });
 };
 
-const pollUntil = async (fn, isDone, { intervalMs = 1500, timeoutMs = 180000 } = {}) => {
+const pollUntil = async (fn, isDone, { intervalMs = 1500, timeoutMs = 180000, step = 'pipeline step' } = {}) => {
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
     const res = await fn();
     if (isDone(res)) return res;
     await new Promise((r) => setTimeout(r, intervalMs));
   }
-  throw new Error('Operation timed out while waiting for pipeline step.');
+  throw new Error(`Timed out after ${Math.round(timeoutMs / 1000)}s waiting for ${step}. Please try again.`);
 };
 
 // ─── Shristi Hybrid TTS Hook (Gemini Audio + Browser Web Speech API fallback) ─
@@ -347,7 +347,7 @@ const useShristi = ({ getToken }) => {
   }, []);
 
   const speak = useCallback(
-    async (text, onEnd) => {
+    async (text, onEnd, { audioBase64 = null } = {}) => {
       if (isMutedRef.current) {
         onEnd?.();
         return;
@@ -356,39 +356,51 @@ const useShristi = ({ getToken }) => {
       stopSpeaking();
       const currentCallId = ++callIdRef.current;
 
-      // Hybrid pipeline: Attempt external backend audio generation with timeout fallback
+      // Hybrid pipeline: use audio the server already synthesised with the turn (saves a
+      // second TTS request + round trip per turn); otherwise fetch TTS with a timeout fallback.
       try {
-        const token = await getToken();
-        const geminiKey = localStorage.getItem('custom_gemini_key');
-        const headers = {};
-        if (token) headers.Authorization = `Bearer ${token}`;
-        if (geminiKey) headers['x-gemini-api-key'] = geminiKey;
+        let audioData = null;
+        if (audioBase64) {
+          const bin = atob(audioBase64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+          audioData = bytes.buffer;
+        }
 
-        const controller = new AbortController();
-        abortControllerRef.current = controller;
+        if (!audioData || audioData.byteLength < 100) {
+          const token = await getToken();
+          const geminiKey = localStorage.getItem('custom_gemini_key');
+          const headers = {};
+          if (token) headers.Authorization = `Bearer ${token}`;
+          if (geminiKey) headers['x-gemini-api-key'] = geminiKey;
 
-        // 12s timeout for TTS request so the interview flow is never stalled
-        const timeoutId = setTimeout(() => {
-          controller.abort();
-        }, 12000);
+          const controller = new AbortController();
+          abortControllerRef.current = controller;
 
-        const response = await api.post(
-          API.TTS,
-          { text },
-          {
-            headers,
-            responseType: 'arraybuffer',
-            signal: controller.signal,
+          // 12s timeout for TTS request so the interview flow is never stalled
+          const timeoutId = setTimeout(() => {
+            controller.abort();
+          }, 12000);
+
+          const response = await api.post(
+            API.TTS,
+            { text },
+            {
+              headers,
+              responseType: 'arraybuffer',
+              signal: controller.signal,
+            }
+          );
+
+          clearTimeout(timeoutId);
+
+          if (callIdRef.current !== currentCallId) return;
+
+          const contentType = response.headers?.['content-type'] || '';
+          if (contentType.includes('application/json') || !response.data || response.data.byteLength < 100) {
+            throw new Error('TTS response was non-audio or empty fallback');
           }
-        );
-
-        clearTimeout(timeoutId);
-
-        if (callIdRef.current !== currentCallId) return;
-
-        const contentType = response.headers?.['content-type'] || '';
-        if (contentType.includes('application/json') || !response.data || response.data.byteLength < 100) {
-          throw new Error('TTS response was non-audio or empty fallback');
+          audioData = response.data;
         }
 
         if (!audioContextRef.current || audioContextRef.current.state === 'closed') {
@@ -399,7 +411,7 @@ const useShristi = ({ getToken }) => {
           await audioContextRef.current.resume();
         }
 
-        const audioBuffer = await audioContextRef.current.decodeAudioData(response.data.slice(0));
+        const audioBuffer = await audioContextRef.current.decodeAudioData(audioData.slice(0));
         if (callIdRef.current !== currentCallId) return;
 
         const source = audioContextRef.current.createBufferSource();
@@ -605,7 +617,7 @@ const useVoiceRecorder = ({ onTranscriptComplete, getToken }) => {
     return () => {
       stopBrowserRecognition();
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        try { mediaRecorderRef.current.stop(); } catch (e) {}
+        try { mediaRecorderRef.current.stop(); } catch { /* recorder already stopped */ }
       }
       streamRef.current?.getTracks().forEach((t) => t.stop());
     };
@@ -869,7 +881,7 @@ const LiveInterview = () => {
   });
 
   // ── Single-fire Shristi message delivery (prevents duplicate/hallucinated repeats)
-  const deliverShristiMessage = useCallback((text, { messageId = null, onSpoken = null, autoMic = true } = {}) => {
+  const deliverShristiMessage = useCallback((text, { messageId = null, onSpoken = null, autoMic = true, audioBase64 = null } = {}) => {
     if (!text) return;
     const id = messageId || `shristi-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setShristiMessage(text);
@@ -887,7 +899,7 @@ const LiveInterview = () => {
       } else if (autoMic && !isMutedLiveRef.current && !isTextModeLiveRef.current) {
         startRecording();
       }
-    });
+    }, { audioBase64 });
   }, [speak, startRecording]);
 
   // ── Handle Auto-Submit (Modules 5 & 8 /api/v1/sessions)
@@ -936,9 +948,12 @@ const LiveInterview = () => {
           setCurrentQIndex(res.session.currentQuestionIndex);
         }
         const replyText = res.aiTurn?.spokenText || res.session?.activePrompt?.text;
+        // The server synthesises the reply with the turn; reuse it instead of a second TTS call.
+        const serverAudio = res.aiTurn?.spokenText && res.tts?.ok ? res.tts.audioBase64 : null;
         if (res.session?.status === 'COMPLETED') {
           if (replyText) {
             deliverShristiMessage(replyText, {
+              audioBase64: serverAudio,
               autoMic: false,
               onSpoken: async () => {
                 await handleComplete(res.session.sessionId);
@@ -948,7 +963,7 @@ const LiveInterview = () => {
             await handleComplete(res.session.sessionId);
           }
         } else if (replyText) {
-          deliverShristiMessage(replyText);
+          deliverShristiMessage(replyText, { audioBase64: serverAudio });
         }
       }
     } catch (err) {
@@ -1252,17 +1267,23 @@ const LiveInterview = () => {
       await pollUntil(
         () => evalixV1.getExtractionStatus(intakeId),
         (s) => {
+          // A document job in a terminal failure state never completes: fail now instead of
+          // polling until the timeout (the run itself only says PARTIALLY_COMPLETED).
+          const DOC_FAILED = ['FAILED', 'BLOCKED_SECURITY_SCAN', 'REJECTED', 'NEEDS_OCR'];
           if (
             ['FAILED', 'NEEDS_REVIEW'].includes(s?.status) ||
-            ['BLOCKED_SECURITY_SCAN', 'REJECTED', 'NEEDS_OCR'].includes(s?.resume?.status) ||
-            ['BLOCKED_SECURITY_SCAN', 'REJECTED', 'NEEDS_OCR'].includes(s?.jobDescription?.status)
+            DOC_FAILED.includes(s?.resume?.status) ||
+            DOC_FAILED.includes(s?.jobDescription?.status)
           ) {
             throw new Error(
               s?.resume?.lastErrorCode || s?.jobDescription?.lastErrorCode || 'Document extraction failed.'
             );
           }
           return ['COMPLETED', 'COMPLETED_WITH_WARNINGS'].includes(s?.status);
-        }
+        },
+        // Resume extraction is one or more ~30-60s LLM calls plus server-side retries; failures
+        // above end the wait early, so a longer ceiling only matters for slow-but-healthy runs.
+        { timeoutMs: 360000, step: 'resume & job description extraction' }
       );
 
       setPipelineStatus('Module 3: Analyzing candidate fit & competency gaps...');
@@ -1272,7 +1293,8 @@ const LiveInterview = () => {
         (s) => {
           if (s?.status === 'FAILED') throw new Error(s?.error || 'Candidate analysis failed.');
           return ['AWAITING_CANDIDATE_REVIEW', 'READY_FOR_INTERVIEW_PLANNING', 'NEEDS_REVIEW', 'PARTIALLY_COMPLETED'].includes(s?.status);
-        }
+        },
+        { step: 'candidate analysis' }
       );
       // Skip manual claim review: accept extracted profile as-is so the blueprint can be planned.
       await evalixV1.completeCandidateReview(intakeId);
@@ -1285,8 +1307,14 @@ const LiveInterview = () => {
         () => evalixV1.getBlueprintStatus(intakeId),
         (s) => {
           if (s?.status === 'FAILED') throw new Error(s?.error || 'Blueprint generation failed.');
-          return ['READY', 'NEEDS_REVIEW'].includes(s?.status);
-        }
+          // NEEDS_REVIEW = the plan failed validation; the server will (correctly) refuse to
+          // start a session on it, so stop here with a clear message instead of a late 409.
+          if (s?.status === 'NEEDS_REVIEW') {
+            throw new Error('The generated interview plan did not pass validation. Please try generating it again.');
+          }
+          return s?.status === 'READY';
+        },
+        { step: 'interview blueprint generation' }
       );
 
       const bp = await evalixV1.getCurrentBlueprint(intakeId);
@@ -1337,7 +1365,8 @@ const LiveInterview = () => {
         (s) =>
           ['COMPLETED', 'COMPLETED_WITH_WARNINGS', 'INSUFFICIENT_COVERAGE', 'NEEDS_REVIEW'].includes(
             s?.status
-          )
+          ),
+        { step: 'interview evaluation' }
       );
       const report = await evalixV1.getEvaluationReport(targetSessionId);
       setEvaluationReport(report);

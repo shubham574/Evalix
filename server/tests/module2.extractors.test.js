@@ -258,4 +258,59 @@ describe('Module 2: Resume & JD Extractors (TDD)', () => {
     assert.deepStrictEqual(extraction.domainKnowledge, ['Fintech and Payments']);
     assert.strictEqual(extraction.extractionStatus, 'COMPLETED_WITH_WARNINGS');
   });
+
+  it('Coerces numeric-string experience values from the model and nulls non-numeric ones', async () => {
+    const provider = makeFakeProvider(() => ({
+      workExperience: [],
+      skills: [],
+      projects: [],
+      education: [],
+      certifications: [],
+      totalExperience: { reportedByCandidate: '48', derivedFromTimeline: '4 years' },
+    }));
+    const { extraction } = await extractResumeIntelligence({ parsedDoc: RESUME_PARSED, llmProvider: provider });
+    assert.strictEqual(extraction.totalExperience.reportedByCandidate, 48);
+    assert.strictEqual(extraction.totalExperience.derivedFromTimeline, null);
+  });
+
+  it('Extracts multi-chunk resumes concurrently and merges results in chunk order', async () => {
+    const longParsed = {
+      ...RESUME_PARSED,
+      blocks: Array.from({ length: 6 }, (_, i) => ({
+        blockId: `PAGE_1_BLOCK_${i + 1}`,
+        blockType: 'PARAGRAPH',
+        pageNumber: 1,
+        paragraphIndex: null,
+        sectionHeading: 'Experience',
+        text: `Role ${i + 1} at Company ${i + 1}. ` + 'x'.repeat(5000),
+      })),
+    };
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const order = [];
+    const provider = makeFakeProvider(async ({ requestId }) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      const n = Number(requestId.split('-chunk-')[1]);
+      // Earlier chunks finish later, so ordering must not depend on completion order.
+      await new Promise((r) => setTimeout(r, 40 - n * 5));
+      order.push(n);
+      inFlight -= 1;
+      return {
+        workExperience: [],
+        skills: [{ name: `Skill${n}`, classification: 'INFERRED', evidence: [] }],
+        projects: [],
+        education: [],
+        certifications: [],
+      };
+    });
+    const { extraction, metadata } = await extractResumeIntelligence({ parsedDoc: longParsed, llmProvider: provider });
+    assert.ok(metadata.chunkCount > 1, 'fixture should produce several chunks');
+    assert.ok(maxInFlight > 1, 'chunks should be extracted concurrently');
+    assert.notDeepStrictEqual(order, [...order].sort((a, b) => a - b), 'completion order differs from chunk order');
+    assert.deepStrictEqual(
+      extraction.skills.map((s) => s.name),
+      Array.from({ length: metadata.chunkCount }, (_, i) => `Skill${i + 1}`)
+    );
+  });
 });

@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { JOB_QUEUES, wakeQueue } = require('../../common/jobs/job-wake');
 const {
   DEFAULT_INTERVIEW_TYPE,
   requireCanonicalInterviewType,
@@ -176,6 +177,7 @@ const enqueueBlueprintGeneration = async (
     regenerationReason: regenerate ? regenerationReason || 'Manual blueprint regeneration' : null,
     requestedConfig: config,
   }, { requeueFailed });
+  wakeQueue(JOB_QUEUES.INTERVIEW_BLUEPRINT); // claim now rather than on the next worker poll
 
   return {
     reused: false,

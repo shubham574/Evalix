@@ -1,5 +1,6 @@
 const env = require('../../../../config/env');
 const { neutraliseDelimiters, wrapUntrusted } = require('../../../common/ai/prompt-safety');
+const { CANDIDATE_HISTORY_RULES, formatCandidateHistory } = require('../../../candidate-memory/retrieval/history-format');
 
 const LIVE_PROMPT_VERSION = 'module5.gemini-live.v1';
 
@@ -211,6 +212,11 @@ const buildLiveSystemInstruction = (context) => {
       }),
       { maxChars: 4000 }
     ),
+    ...(() => {
+      const history = formatCandidateHistory(memory.candidateHistory);
+      if (!history) return [];
+      return ['', ...CANDIDATE_HISTORY_RULES, wrapUntrusted('UNTRUSTED_CANDIDATE_HISTORY', JSON.stringify(history), { maxChars: 3000 })];
+    })(),
   ];
   return lines.join('\n');
 };

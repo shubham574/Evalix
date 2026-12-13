@@ -12,7 +12,7 @@ const { validateAdaptiveProposal } = require('../../adaptive/probe-validator');
 const { applyAdaptiveAction, progressionUpdateFields } = require('../../runtime/state-transitions');
 const { getQuestionCompetencyId } = require('../../runtime/question-manager');
 const { accumulateActiveTime } = require('../../runtime/time-manager');
-const { getSessionMemory, updateSessionMemoryAfterTurn } = require('../../memory/memory.service');
+const { updateSessionMemoryAfterTurn } = require('../../memory/memory.service');
 const {
   LIVE_PROMPT_VERSION,
   LIVE_SUPPORTED_PRACTICE_MODES,
@@ -22,6 +22,7 @@ const {
   buildLiveConnectConfig,
 } = require('./gemini-live.config');
 const { loadLiveState, buildLiveContext, publicQuestionView, questionText } = require('./gemini-live-context.service');
+const candidateMemory = require('../../../candidate-memory');
 
 const LIVE_TRANSCRIPT_GRACE_AFTER_COMPLETION_MS = 2 * 60 * 1000;
 const PROBE_TYPES = [
@@ -315,7 +316,7 @@ const createGeminiLiveService = ({ runtime, tokenClientFactory = defaultTokenCli
       if (session.status !== SESSION_STATUSES.IN_PROGRESS) return notActiveResult(session);
       if (!state.currentQuestion || args.questionId !== state.currentQuestion.questionId) return staleResult(state, session);
 
-      const memory = await getSessionMemory(session._id);
+      const { memory } = await candidateMemory.getWorkingMemory(session);
       const previousFollowUps = (memory?.askedFollowUps || [])
         .filter((f) => f.questionId === state.currentQuestion.questionId)
         .map((f) => f.text);
@@ -696,7 +697,7 @@ const createGeminiLiveService = ({ runtime, tokenClientFactory = defaultTokenCli
               };
         const [created] = await InterviewTurn.create([doc], opts);
 
-        await updateSessionMemoryAfterTurn(
+        const memoryAfterCommit = await updateSessionMemoryAfterTurn(
           session._id,
           {
             turnNumber,
@@ -712,8 +713,12 @@ const createGeminiLiveService = ({ runtime, tokenClientFactory = defaultTokenCli
           },
           dbSession
         );
-        return { turnNumber: created.turnNumber };
+        return { turnNumber: created.turnNumber, memoryAfterCommit, sessionAfterCommit: updated };
       });
+      // Same post-commit hook as the text path: one memory architecture for both.
+      if (result.sessionAfterCommit) {
+        void candidateMemory.afterTurnCommitted({ session: result.sessionAfterCommit, memory: result.memoryAfterCommit });
+      }
       return { replayed: false, persisted: true, turnNumber: result.turnNumber };
     } catch (err) {
       if (err?.code === 11000) {

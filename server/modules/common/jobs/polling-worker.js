@@ -9,6 +9,8 @@
  *   by another worker mid-flight
  * - exhausted expired leases are failed periodically instead of staying PROCESSING forever
  */
+const { onQueueWake } = require('./job-wake');
+
 class LeasePollingWorker {
   /**
    * @param {object} options
@@ -24,6 +26,8 @@ class LeasePollingWorker {
    * @param {number} [options.recoverIntervalMs]      defaults to max(5s, leaseMs)
    * @param {() => Promise<unknown>} [options.onStart] startup reconciliation
    * @param {boolean} [options.enabled]
+   * @param {string} [options.wakeQueue]  job-wake queue name: claim immediately when a job is enqueued
+   * @param {number} [options.stopTimeoutMs] max time stop() waits for in-flight jobs (default 20s)
    */
   constructor({
     name,
@@ -38,6 +42,8 @@ class LeasePollingWorker {
     recoverIntervalMs = null,
     onStart = null,
     enabled = true,
+    wakeQueue = null,
+    stopTimeoutMs = 20000,
   }) {
     this.name = name;
     this.workerId = workerId;
@@ -51,6 +57,9 @@ class LeasePollingWorker {
     this.recoverIntervalMs = recoverIntervalMs || Math.max(5000, Number(leaseMs) || 0);
     this._onStart = onStart;
     this.enabled = enabled;
+    this.wakeQueueName = wakeQueue;
+    this.stopTimeoutMs = stopTimeoutMs;
+    this._unsubscribeWake = null;
 
     this.running = false;
     this.activeCount = 0;
@@ -77,7 +86,17 @@ class LeasePollingWorker {
       if (typeof this.recoverTimer.unref === 'function') this.recoverTimer.unref();
     }
 
+    if (this.wakeQueueName && !this._unsubscribeWake) {
+      this._unsubscribeWake = onQueueWake(this.wakeQueueName, () => this.wake());
+    }
+
     this.scheduleNextTick(50);
+  }
+
+  /** Claim now (a job was just enqueued) instead of waiting for the next poll. */
+  wake() {
+    if (!this.running || this._ticking || this.activeCount >= this.concurrency) return;
+    this.scheduleNextTick(0);
   }
 
   async _runRecover() {
@@ -157,13 +176,26 @@ class LeasePollingWorker {
     return () => clearInterval(timer);
   }
 
+  /**
+   * Stop claiming and wait (bounded) for in-flight jobs. Previously this waited forever, so a
+   * long LLM job blocked graceful shutdown until the host SIGKILLed the process. Jobs still
+   * running at the deadline keep their lease and are recovered by another instance on expiry.
+   */
   async stop() {
     this.running = false;
     clearTimeout(this.timer);
     if (this.recoverTimer) clearInterval(this.recoverTimer);
     this.recoverTimer = null;
-    while (this.activeCount > 0) {
+    if (this._unsubscribeWake) {
+      this._unsubscribeWake();
+      this._unsubscribeWake = null;
+    }
+    const deadline = Date.now() + this.stopTimeoutMs;
+    while (this.activeCount > 0 && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 25));
+    }
+    if (this.activeCount > 0) {
+      console.warn(`${this.name} stopped with ${this.activeCount} job(s) still running; their leases will expire and be recovered.`);
     }
   }
 }
