@@ -18,6 +18,9 @@ const PLATFORM_ADMIN_ROLES = new Set([
   'PLATFORM_ADMIN',
 ]);
 
+const isTestAuthEnabled = () =>
+  process.env.NODE_ENV === 'test' || process.env.ENABLE_TEST_AUTH === 'true';
+
 const protect = (req, res, next) => {
   try {
     // Several routers share one mount path (each calls protect). protect overwrites
@@ -27,9 +30,12 @@ const protect = (req, res, next) => {
       return next();
     }
 
-    // Allow test auth bypass ONLY in non-production or when explicitly enabled
+    // Test auth bypass is OPT-IN (fail closed): only under the test runner (NODE_ENV=test)
+    // or with an explicit ENABLE_TEST_AUTH=true (local load tests). Previously any
+    // NODE_ENV other than 'production' — including an unset NODE_ENV on a host — let any
+    // caller impersonate any user via x-test-user-id.
     if (
-      (process.env.NODE_ENV !== 'production' || process.env.ENABLE_TEST_AUTH === 'true') &&
+      isTestAuthEnabled() &&
       (req.headers['x-test-user-id'] || req.headers['authorization'] === 'Bearer test-token')
     ) {
       const testRole =

@@ -58,20 +58,34 @@ export const durationToMs = (value) => {
 
 /**
  * Collects streamed transcription chunks into whole utterances for M5 persistence.
- * A candidate utterance ends when the model starts responding (or a tool call / turn
- * boundary arrives); an AI utterance ends at turnComplete, interruption or a tool call.
+ *
+ * Input transcription trails the audio it transcribes, so a late chunk of the candidate's
+ * answer can arrive after Shristi has started replying. Therefore:
+ *  - utterances are flushed in the order they STARTED (not in the order chunks arrived),
+ *    so turn order in M5 matches the conversation;
+ *  - a candidate utterance closes when Gemini marks its transcription `finished`, at a turn
+ *    boundary, before a tool call, or on barge-in — NOT merely because the model started
+ *    speaking (a trailing chunk of the same answer stays attached to it);
+ *  - an AI utterance is marked `interrupted` ONLY on a real barge-in signal (server
+ *    `interrupted` or a manual interrupt), never just because an input chunk arrived
+ *    (trailing transcription or speaker echo would otherwise split and mislabel AI turns).
  * Idempotency keys are fixed at flush time so retries reuse the same key.
  */
-export const createTranscriptAccumulator = ({ keyPrefix, onUtterance }) => {
+export const createTranscriptAccumulator = ({ keyPrefix, onUtterance, now = () => Date.now() }) => {
   let seq = 0;
+  let clock = 0;
   const buffers = {
-    CANDIDATE: { text: '', startedAt: null },
-    AI: { text: '', startedAt: null },
+    CANDIDATE: { text: '', startedAt: null, order: 0 },
+    AI: { text: '', startedAt: null, order: 0 },
   };
 
   const append = (speaker, chunk) => {
     const b = buffers[speaker];
-    if (!b.text) b.startedAt = new Date().toISOString();
+    if (!b.text) {
+      b.startedAt = new Date(now()).toISOString();
+      clock += 1;
+      b.order = clock; // monotonic: robust to identical timestamps
+    }
     b.text += chunk;
   };
 
@@ -81,6 +95,7 @@ export const createTranscriptAccumulator = ({ keyPrefix, onUtterance }) => {
     const startedAt = b.startedAt;
     b.text = '';
     b.startedAt = null;
+    b.order = 0;
     if (!text) return null;
     seq += 1;
     const utterance = {
@@ -88,34 +103,48 @@ export const createTranscriptAccumulator = ({ keyPrefix, onUtterance }) => {
       speaker,
       text,
       interrupted: speaker === 'AI' && interrupted,
-      startedAt: startedAt || new Date().toISOString(),
-      endedAt: new Date().toISOString(),
+      startedAt: startedAt || new Date(now()).toISOString(),
+      endedAt: new Date(now()).toISOString(),
     };
     onUtterance(utterance);
     return utterance;
   };
 
+  /** Flush both buffers, earliest-started first. */
+  const flushOrdered = ({ aiInterrupted = false } = {}) => {
+    const pending = ['CANDIDATE', 'AI'].filter((s) => buffers[s].text);
+    pending.sort((a, b) => buffers[a].order - buffers[b].order);
+    for (const s of pending) flush(s, { interrupted: s === 'AI' && aiInterrupted });
+  };
+
+  /** Close the candidate utterance; AI text that started earlier is flushed first. */
+  const closeCandidate = () => {
+    const cand = buffers.CANDIDATE;
+    const ai = buffers.AI;
+    if (!cand.text) return;
+    if (ai.text && ai.order < cand.order) flush('AI');
+    flush('CANDIDATE');
+  };
+
   return {
-    addInput(chunk) {
-      // The candidate speaking again means any unfinished AI text was cut off.
-      if (buffers.AI.text) flush('AI', { interrupted: true });
+    addInput(chunk, finished = false) {
       append('CANDIDATE', chunk);
+      if (finished) closeCandidate();
     },
     addOutput(chunk) {
-      if (buffers.CANDIDATE.text) flush('CANDIDATE');
       append('AI', chunk);
     },
     /** Before a tool runs: everything said so far must reach M5 first. */
     flushAll() {
-      flush('CANDIDATE');
-      flush('AI');
+      flushOrdered();
     },
     turnComplete() {
-      flush('CANDIDATE');
-      flush('AI');
+      flushOrdered();
     },
     interrupted() {
-      flush('AI', { interrupted: true });
+      // Barge-in: the AI utterance in progress was cut off. A candidate utterance that
+      // started before it (their previous answer) is flushed first to keep order.
+      flushOrdered({ aiInterrupted: true });
     },
     pendingText(speaker) {
       return buffers[speaker].text;

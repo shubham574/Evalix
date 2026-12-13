@@ -27,8 +27,20 @@ const aiLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+// Voice (STT / TTS proxy) limiter. Keyed per authenticated user so users behind one
+// proxy/NAT do not share a bucket; must run after `protect`.
+const voiceLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: () => Number(process.env.VOICE_RATE_MAX_PER_MINUTE) || 60,
+  keyGenerator: (req) => `voice:${req.auth?.userId || 'anon'}`,
+  message: { success: false, message: 'Too many voice requests. Please slow down.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 module.exports = {
   apiLimiter,
   authLimiter,
-  aiLimiter
+  aiLimiter,
+  voiceLimiter,
 };

@@ -57,7 +57,7 @@ const buildCandidateSummary = ({ session, blueprint, candidateContext = null }) 
   return clean(parts.join(' '), 800);
 };
 
-const initializeSessionMemory = async (session, blueprint, dbSession = null, { candidateContext = null } = {}) => {
+const initializeSessionMemory = async (session, blueprint, dbSession = null, { candidateContext = null, longTermContext = null } = {}) => {
   const competencies = Array.isArray(blueprint.competencies) ? blueprint.competencies : [];
   const competencyCoverage = competencies.map((c) => ({
     competencyId: c.competencyId,
@@ -73,6 +73,7 @@ const initializeSessionMemory = async (session, blueprint, dbSession = null, { c
     lastTurnNumber: 0,
     rollingSummary: `Interview started for ${blueprint.targetRole || session.targetRole} (${blueprint.seniorityLevel || session.seniorityLevel}).`,
     candidateSummary: buildCandidateSummary({ session, blueprint, candidateContext }),
+    longTermContext: longTermContext || null,
     currentStageId: session.currentStageId || null,
     keyClaims: [],
     candidateTopicsMentioned: [],
@@ -143,14 +144,14 @@ const buildRollingSummary = (memory) => {
 };
 
 /**
- * Apply one turn to memory. Idempotent per `turnKey` (defaults to `${speaker}:${turnNumber}`).
+ * Apply one turn to a loaded SessionMemory document in place (no I/O).
+ * Returns false when the turn key was already applied (idempotent no-op).
  *
- * @param {import('mongoose').Types.ObjectId} sessionObjectId
+ * @param {import('mongoose').Document} memory
  * @param {object} entry
- * @param {import('mongoose').ClientSession|null} dbSession
  */
-const updateSessionMemoryAfterTurn = async (
-  sessionObjectId,
+const applyTurnToMemory = (
+  memory,
   {
     turnNumber,
     speaker,
@@ -168,15 +169,11 @@ const updateSessionMemoryAfterTurn = async (
     intent = null,
     answerUnderstanding = null,
     difficultyAdjustment = null,
-  },
-  dbSession = null
+  }
 ) => {
-  const memory = await SessionMemory.findOne({ sessionId: sessionObjectId }).session(dbSession || null);
-  if (!memory) return null;
-
   const key = turnKey || `${speaker}:${turnNumber}`;
   if ((memory.appliedTurnKeys || []).includes(key)) {
-    return memory.toObject(); // already applied — idempotent no-op
+    return false; // already applied — idempotent no-op
   }
 
   const snippet = clean(spokenText, speaker === 'CANDIDATE' ? CANDIDATE_SNIPPET_CHARS : AI_SNIPPET_CHARS);
@@ -316,9 +313,30 @@ const updateSessionMemoryAfterTurn = async (
   }
 
   pushBounded(memory.appliedTurnKeys, key, MAX_APPLIED_KEYS);
-  await memory.save(dbSession ? { session: dbSession } : undefined);
+  return true;
+};
+
+/**
+ * Apply several turns (e.g. the candidate answer and the AI reply of one exchange) with ONE
+ * read and ONE save. Each entry stays individually idempotent via its turn key.
+ * @param {import('mongoose').Types.ObjectId} sessionObjectId
+ * @param {object[]} entries  see applyTurnToMemory
+ * @param {import('mongoose').ClientSession|null} dbSession
+ */
+const updateSessionMemoryAfterTurns = async (sessionObjectId, entries, dbSession = null) => {
+  const memory = await SessionMemory.findOne({ sessionId: sessionObjectId }).session(dbSession || null);
+  if (!memory) return null;
+  let changed = false;
+  for (const entry of entries || []) {
+    if (applyTurnToMemory(memory, entry)) changed = true;
+  }
+  if (changed) await memory.save(dbSession ? { session: dbSession } : undefined);
   return memory.toObject();
 };
+
+/** Apply one turn to memory. Idempotent per `turnKey` (defaults to `${speaker}:${turnNumber}`). */
+const updateSessionMemoryAfterTurn = (sessionObjectId, entry, dbSession = null) =>
+  updateSessionMemoryAfterTurns(sessionObjectId, [entry], dbSession);
 
 /**
  * Compact, bounded memory view for the turn-planner prompt.
@@ -377,5 +395,6 @@ module.exports = {
   initializeSessionMemory,
   getSessionMemory,
   updateSessionMemoryAfterTurn,
+  updateSessionMemoryAfterTurns,
   formatMemoryForPrompt,
 };

@@ -51,16 +51,25 @@ const messageText = (message) => {
 };
 
 /** Build the ordered list of chat models: primary Gemini, then any configured fallbacks. */
-const buildModelChain = ({ apiKey, model, fallbackModel, temperature, maxRetries }) => {
+const buildModelChain = ({
+  apiKey,
+  model,
+  fallbackModel,
+  temperature,
+  maxRetries,
+  maxOutputTokens = env.LLM_MAX_OUTPUT_TOKENS,
+  thinkingLevel = null,
+}) => {
   const chain = [];
   const gemini = (name) =>
     new ChatGoogleGenerativeAI({
       model: name,
       apiKey,
       temperature,
-      maxOutputTokens: env.LLM_MAX_OUTPUT_TOKENS,
+      maxOutputTokens,
       json: true,
       maxRetries,
+      ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
     });
 
   if (apiKey) {
@@ -98,7 +107,7 @@ const buildModelChain = ({ apiKey, model, fallbackModel, temperature, maxRetries
           apiKey: env.ANTHROPIC_API_KEY,
           temperature,
           maxRetries,
-          maxTokens: env.LLM_MAX_OUTPUT_TOKENS,
+          maxTokens: maxOutputTokens,
         }),
       });
     }
@@ -116,6 +125,8 @@ class LangChainStructuredProvider {
    * @param {number} [options.timeoutMs]     overall budget per call, across retries and fallbacks
    * @param {number} [options.maxRetries]    retries per model for transient errors
    * @param {number} [options.temperature]
+   * @param {number} [options.maxOutputTokens] output cap (defaults to LLM_MAX_OUTPUT_TOKENS)
+   * @param {string} [options.thinkingLevel]   Gemini thinking level ('LOW' | 'MEDIUM' | 'HIGH')
    * @param {Array<{name:string, provider:string, llm:object}>} [options.models] inject models (tests)
    */
   constructor({
@@ -125,12 +136,20 @@ class LangChainStructuredProvider {
     timeoutMs = env.DOCUMENT_EXTRACTION_TIMEOUT_MS,
     maxRetries = env.LLM_MAX_RETRIES,
     temperature = 0.1,
+    maxOutputTokens = env.LLM_MAX_OUTPUT_TOKENS,
+    thinkingLevel = null,
     models = null,
   } = {}) {
     this.providerName = 'langchain';
     this.model = model;
     this.timeoutMs = timeoutMs;
-    this.models = models || buildModelChain({ apiKey, model, fallbackModel, temperature, maxRetries });
+    this.maxOutputTokens = maxOutputTokens;
+    // Per-call temperature / maxOutputTokens are NOT applied by this provider (the chat models
+    // are built once); configure them here. Previously the interviewer passed them per call and
+    // they were silently ignored (it ran at 0.1 / 32k instead of 0.4 / 1200).
+    this.models =
+      models ||
+      buildModelChain({ apiKey, model, fallbackModel, temperature, maxRetries, maxOutputTokens, thinkingLevel });
   }
 
   async generateStructuredJson({ systemInstruction, userPrompt, requestId, signal = undefined }) {
@@ -169,7 +188,7 @@ class LangChainStructuredProvider {
       if (finishReason === 'MAX_TOKENS') {
         // Truncated output can never parse; say so instead of the generic "invalid JSON".
         throw new LlmProviderError(
-          `Model output truncated at the output token limit (LLM_MAX_OUTPUT_TOKENS=${env.LLM_MAX_OUTPUT_TOKENS})`,
+          `Model output truncated at the output token limit (maxOutputTokens=${this.maxOutputTokens})`,
           'INVALID_JSON'
         );
       }

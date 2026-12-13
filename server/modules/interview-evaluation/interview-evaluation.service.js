@@ -13,6 +13,7 @@ const {
   assembleSessionForEvaluation,
 } = require('./assembly/session-assembler');
 const jobRepo = require('./jobs/evaluation-job.repository');
+const InterviewSession = require('../interview-orchestrator/session/interviewSession.model');
 
 const EVALUATOR_VERSION = '6.0.0';
 const EVALUATION_SCHEMA_VERSION = '1.0.0';
@@ -38,7 +39,7 @@ const loadAuthorizedSession = async (
   if (!session) {
     throw new AppError(404, 'Interview session not found', 'SESSION_NOT_FOUND');
   }
-  if (!bypassOwnership && !isRecruiter && session.userId !== userId) {
+  if (!bypassOwnership && session.userId !== userId && !recruiterMayAccess(isRecruiter, session)) {
     throw new AppError(
       403,
       'Not authorized to access this interview evaluation',
@@ -46,6 +47,24 @@ const loadAuthorizedSession = async (
     );
   }
   return session;
+};
+
+/**
+ * Recruiter scope check (see controller isRecruiterRequest): `true` is a trusted internal
+ * caller; `{ orgId }` may only access sessions that belong to that organisation.
+ */
+const recruiterMayAccess = (scope, session) => {
+  if (scope === true) return true;
+  if (!scope || typeof scope !== 'object' || !scope.orgId) return false;
+  return Boolean(session?.organizationId) && String(session.organizationId) === String(scope.orgId);
+};
+
+const assertRecruiterScopeForRun = async (run, recruiterScope) => {
+  if (recruiterScope === true) return;
+  const session = await InterviewSession.findById(run.sessionId).select('organizationId').lean();
+  if (!recruiterMayAccess(recruiterScope, session)) {
+    throw new AppError(403, 'Not authorized to review this interview evaluation', 'REVIEWER_FORBIDDEN');
+  }
 };
 
 const createEvaluationRunAndJob = async ({
@@ -229,11 +248,13 @@ const submitHumanReview = async ({
   reviewAction,
   revisedScore = null,
   justification,
+  recruiterScope = true,
 }) => {
   const run = await InterviewEvaluationRun.findById(evaluationId);
   if (!run) {
     throw new AppError(404, 'Evaluation run not found', 'EVALUATION_NOT_FOUND');
   }
+  await assertRecruiterScopeForRun(run, recruiterScope);
 
   let originalScore = null;
   if (targetType === 'QUESTION') {
@@ -302,11 +323,12 @@ const submitHumanReview = async ({
   return { run: run.toObject(), reviewEvent: reviewEvent.toObject() };
 };
 
-const getHumanReviewHistory = async ({ evaluationId }) => {
+const getHumanReviewHistory = async ({ evaluationId, recruiterScope = true }) => {
   const run = await InterviewEvaluationRun.findById(evaluationId).lean();
   if (!run) {
     throw new AppError(404, 'Evaluation run not found', 'EVALUATION_NOT_FOUND');
   }
+  await assertRecruiterScopeForRun(run, recruiterScope);
   const events = await EvaluationReviewEvent.find({ evaluationRunId: run._id })
     .sort({ reviewVersion: 1 })
     .lean();

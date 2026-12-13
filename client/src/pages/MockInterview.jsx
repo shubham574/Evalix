@@ -475,7 +475,7 @@ const useVoiceRecorder = ({ onTranscript, getToken }) => {
     return () => {
       stopBrowserRecognition();
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        try { mediaRecorderRef.current.stop(); } catch (e) {}
+        try { mediaRecorderRef.current.stop(); } catch { /* recorder already stopped */ }
       }
       streamRef.current?.getTracks().forEach((t) => t.stop());
     };

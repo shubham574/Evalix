@@ -14,6 +14,7 @@ const { JD_EXTRACTOR_VERSION, extractJdIntelligence } = require('../job-descript
 const extractionRepo = require('./extraction.repository');
 const jobRepo = require('../jobs/extraction-job.repository');
 const { extractionStateMachine } = require('./extraction-state-machine');
+const { emitExtractionCompleted } = require('../../common/events/intakeEvents');
 
 const PARSER_VERSION = '1.0.0';
 const SCHEMA_VERSION = '1.0';
@@ -243,7 +244,13 @@ const refreshRunStatus = async (runId) => {
     jobDescriptionStatus: jdJob?.status || 'UNKNOWN',
   };
 
-  return extractionRepo.updateRun(runId, updates);
+  const run = await extractionRepo.updateRun(runId, updates);
+  // Server-driven handoff M2 -> M3: the next stage no longer depends on the browser polling
+  // and calling /analyze (closing the tab used to stall the pipeline here).
+  if (run && (updates.status === 'COMPLETED' || updates.status === 'COMPLETED_WITH_WARNINGS')) {
+    emitExtractionCompleted({ intakeId: run.intakeId, userId: run.userId, runId: run._id });
+  }
+  return run;
 };
 
 /**

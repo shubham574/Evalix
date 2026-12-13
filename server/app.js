@@ -9,6 +9,13 @@ const errorHandler = require('./middleware/errorHandler');
 
 const app = express();
 
+// Behind Render's (or any) reverse proxy, req.ip is the proxy's address unless we trust one
+// hop; IP-keyed rate limiters would otherwise put every user in one shared bucket.
+// Enabled on Render automatically (RENDER is set there) or via TRUST_PROXY=<hops>.
+if (process.env.TRUST_PROXY || process.env.RENDER) {
+  app.set('trust proxy', Number(process.env.TRUST_PROXY) || 1);
+}
+
 // Middleware
 app.use(cors({
   origin: [
@@ -93,12 +100,18 @@ app.use('/api/v1/internal/interview-intakes', interviewBlueprintRoutes.internalR
 app.use('/api/v1/internal/interview-sessions', internalSessionRouter);
 app.use('/api/v1/internal', internalQualityRouter);
 app.use('/api/v1/documents', documentRoutes);
+app.use('/api/v1/candidate-memory', require('./modules/candidate-memory/http/candidate-memory.routes'));
+
+const { getRedisManager } = require('./modules/candidate-memory/redis/redis-manager');
 
 app.get('/api/health', (req, res) => {
   res.status(200).json({
     status: 'success',
     message: 'Server is running',
     database: isDBConnected() ? 'connected' : 'disconnected',
+    // Optional working-memory cache: 'disabled' | 'ready' | 'unavailable' (interviews keep
+    // working on MongoDB when it is unavailable, so this never fails the health check).
+    redis: getRedisManager().status(),
   });
 });
 

@@ -163,6 +163,28 @@ module.exports = {
     process.env.INTERVIEW_ORCHESTRATOR_TEMPERATURE !== undefined
       ? Number(process.env.INTERVIEW_ORCHESTRATOR_TEMPERATURE)
       : 0.4,
+  // Gemini thinking level for the live turn planner. The planner sits on the critical path of
+  // every turn; unconstrained thinking measured p50 5.3 s / p95 12.2 s (docs/performance).
+  // 'LOW' | 'MEDIUM' | 'HIGH'; set to 'DEFAULT' to leave the model default.
+  INTERVIEW_ORCHESTRATOR_THINKING_LEVEL:
+    process.env.INTERVIEW_ORCHESTRATOR_THINKING_LEVEL === 'DEFAULT'
+      ? null
+      : process.env.INTERVIEW_ORCHESTRATOR_THINKING_LEVEL || 'LOW',
+  // Hedged planner request: start a second identical call if the first has not answered
+  // within this many ms (0 disables). Cuts the provider latency tail.
+  INTERVIEW_ORCHESTRATOR_HEDGE_MS:
+    process.env.INTERVIEW_ORCHESTRATOR_HEDGE_MS !== undefined
+      ? Number(process.env.INTERVIEW_ORCHESTRATOR_HEDGE_MS)
+      : 6000,
+  // Output cap for the planner (thinking tokens may count against it, so keep headroom).
+  INTERVIEW_ORCHESTRATOR_MAX_OUTPUT_TOKENS:
+    Number(process.env.INTERVIEW_ORCHESTRATOR_MAX_OUTPUT_TOKENS) || 2048,
+  // Server-driven preparation handoff: when resume + JD extraction completes, enqueue the
+  // candidate analysis automatically (the client's /analyze call stays idempotent).
+  PREPARATION_AUTO_HANDOFF: process.env.PREPARATION_AUTO_HANDOFF !== 'false',
+  // Immutable per-session context (blueprint, candidate analysis) cached in-process per turn.
+  INTERVIEW_CONTEXT_CACHE_TTL_MS: Number(process.env.INTERVIEW_CONTEXT_CACHE_TTL_MS) || 30 * 60 * 1000,
+  INTERVIEW_CONTEXT_CACHE_MAX_ENTRIES: Number(process.env.INTERVIEW_CONTEXT_CACHE_MAX_ENTRIES) || 500,
   // Max time a single turn may hold the session processing lock.
   INTERVIEW_ORCHESTRATOR_TURN_LOCK_MS:
     Number(process.env.INTERVIEW_ORCHESTRATOR_TURN_LOCK_MS) || 60000,
@@ -255,4 +277,34 @@ module.exports = {
     process.env.FOCUSED_PRACTICE_MAX_QUESTIONS !== undefined
       ? Number(process.env.FOCUSED_PRACTICE_MAX_QUESTIONS)
       : 5,
+
+  // ---------------------------------------------------------------- Candidate Intelligence Model
+  // Redis working memory (a versioned cache of SessionMemory; MongoDB stays authoritative).
+  // Enabled only when REDIS_ENABLED=true AND REDIS_URL is set; every failure falls back to Mongo.
+  REDIS_ENABLED: process.env.REDIS_ENABLED === 'true' && Boolean(process.env.REDIS_URL),
+  REDIS_URL: process.env.REDIS_URL || '',
+  REDIS_KEY_PREFIX: process.env.REDIS_KEY_PREFIX || 'evalix:v1',
+  REDIS_CONNECT_TIMEOUT_MS: Number(process.env.REDIS_CONNECT_TIMEOUT_MS) || 3000,
+  // Per-command budget: a slow Redis must never slow an interview turn down.
+  REDIS_COMMAND_TIMEOUT_MS: Number(process.env.REDIS_COMMAND_TIMEOUT_MS) || 150,
+  REDIS_SESSION_MEMORY_TTL_SECONDS: Number(process.env.REDIS_SESSION_MEMORY_TTL_SECONDS) || 86400,
+  REDIS_MEMORY_MAX_RECENT_TURNS: Number(process.env.REDIS_MEMORY_MAX_RECENT_TURNS) || 10,
+  // Long-term candidate memory (episodic / semantic / procedural). Off by default: storing
+  // cross-session memories of candidates is a product and privacy decision.
+  CANDIDATE_MEMORY_ENABLED: process.env.CANDIDATE_MEMORY_ENABLED === 'true',
+  // Consolidate mid-interview after this many new finalised candidate answers (0 = only at the end).
+  CANDIDATE_MEMORY_MIDSESSION_BATCH_ANSWERS:
+    process.env.CANDIDATE_MEMORY_MIDSESSION_BATCH_ANSWERS !== undefined
+      ? Number(process.env.CANDIDATE_MEMORY_MIDSESSION_BATCH_ANSWERS)
+      : 6,
+  CANDIDATE_MEMORY_MAX_TURNS_PER_EXTRACTION: Number(process.env.CANDIDATE_MEMORY_MAX_TURNS_PER_EXTRACTION) || 24,
+  CANDIDATE_MEMORY_WORKER_CONCURRENCY: Number(process.env.CANDIDATE_MEMORY_WORKER_CONCURRENCY) || 1,
+  CANDIDATE_MEMORY_JOB_LEASE_MS: Number(process.env.CANDIDATE_MEMORY_JOB_LEASE_MS) || 180000,
+  CANDIDATE_MEMORY_MAX_ATTEMPTS: Number(process.env.CANDIDATE_MEMORY_MAX_ATTEMPTS) || 4,
+  CANDIDATE_MEMORY_MODEL: process.env.CANDIDATE_MEMORY_MODEL || '',
+  // Retrieval budget for a new interview (items and rendered characters sent to the LLM).
+  CANDIDATE_MEMORY_RETRIEVAL_MAX_FACTS: Number(process.env.CANDIDATE_MEMORY_RETRIEVAL_MAX_FACTS) || 12,
+  CANDIDATE_MEMORY_RETRIEVAL_MAX_EPISODES: Number(process.env.CANDIDATE_MEMORY_RETRIEVAL_MAX_EPISODES) || 4,
+  CANDIDATE_MEMORY_RETRIEVAL_MAX_PROCEDURES: Number(process.env.CANDIDATE_MEMORY_RETRIEVAL_MAX_PROCEDURES) || 3,
+  CANDIDATE_MEMORY_RETRIEVAL_MAX_CHARS: Number(process.env.CANDIDATE_MEMORY_RETRIEVAL_MAX_CHARS) || 2400,
 };

@@ -10,6 +10,20 @@ jobs:
   build-and-test:
     runs-on: ubuntu-latest
 
+    # Real Redis for the CIM working-memory tests (they are skipped without REDIS_TEST_URL).
+    # Service containers cannot take a command override, so no password; the container lives
+    # only for this job and is reachable only from its runner.
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
     steps:
     - uses: actions/checkout@v4
     
@@ -36,6 +50,8 @@ jobs:
 
     - name: Server - Install Dependencies and Test
       working-directory: ./server
+      env:
+        REDIS_TEST_URL: redis://127.0.0.1:6379
       run: |
         npm ci || npm install
         npm test

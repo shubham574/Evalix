@@ -3,6 +3,7 @@ const env = require('../../../config/env');
 const blueprintJobRepo = require('./blueprint-job.repository');
 const { processBlueprintJob, reconcilePendingBlueprints } = require('../planner/blueprint-orchestrator');
 const { LeasePollingWorker } = require('../../common/jobs/polling-worker');
+const { JOB_QUEUES } = require('../../common/jobs/job-wake');
 
 class BlueprintWorker extends LeasePollingWorker {
   constructor({
@@ -18,6 +19,7 @@ class BlueprintWorker extends LeasePollingWorker {
       concurrency,
       leaseMs,
       pollIntervalMs,
+      wakeQueue: JOB_QUEUES.INTERVIEW_BLUEPRINT,
       enabled: env.INTERVIEW_BLUEPRINT_ENABLED,
       claim: (args) => blueprintJobRepo.claimNextJob(args),
       process: (job) => processBlueprintJob(job, { llmProvider: this.llmProvider }),

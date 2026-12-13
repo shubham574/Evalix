@@ -10,7 +10,7 @@ const {
   getQuestionCompetencyId,
 } = require('../../runtime/question-manager');
 const { getTimeSnapshot } = require('../../runtime/time-manager');
-const { getSessionMemory } = require('../../memory/memory.service');
+const candidateMemory = require('../../../candidate-memory');
 const { buildCandidateContext } = require('../../context/candidate-context-builder');
 const { computeAllowedActions } = require('../../adaptive/adaptive-engine');
 
@@ -88,7 +88,9 @@ const buildLiveContext = async (session, now = new Date()) => {
     analysisDoc = await CandidateJobAnalysis.findById(session.candidateAnalysisId).lean();
   }
   const cc = buildCandidateContext({ session, internalBlueprint, analysisDoc });
-  const memory = await getSessionMemory(session._id);
+  // Shared working memory (Redis when current, MongoDB otherwise). On a reconnect this is how
+  // the restored Live session gets the same context the text path would see.
+  const { memory } = await candidateMemory.getWorkingMemory(session);
 
   const rubric = currentQuestion
     ? (internalBlueprint.evaluationRubrics || []).find(
@@ -139,6 +141,8 @@ const buildLiveContext = async (session, now = new Date()) => {
           speaker: t.speaker,
           text: t.textSnippet,
         })),
+        // Bounded, evidence-backed summary from EARLIER interviews (CIM); null when disabled.
+        candidateHistory: memory?.longTermContext || null,
       },
     },
   };

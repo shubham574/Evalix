@@ -25,10 +25,76 @@ const pickAcknowledgement = (session) => {
   return ACKNOWLEDGEMENTS[index];
 };
 
+const splitSentences = (text) =>
+  String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+// Sentences that ask something without a question mark ("Walk me through ...").
+const IMPERATIVE_ASK_REGEX =
+  /^(walk me|tell me|talk me|explain|describe|share|give me|let'?s (talk|discuss|dive|look|move|go)|now,? (let'?s|tell|walk|explain)|so,? (tell|walk|explain|how|what|why)|how|what|why|when|where|which|can you|could you|would you|do you|have you)\b/i;
+
 /**
- * Ensure the canonical next blueprint question is actually spoken. The planner may lightly
- * personalise the wording; if the response does not recognisably contain the question,
- * the canonical text is appended.
+ * Acknowledgement part of a planner response: its leading non-question sentences (max 2),
+ * so a rejected/ repaired proposal still reacts to what the candidate actually said.
+ */
+const extractAcknowledgement = (spokenResponse) => {
+  const out = [];
+  for (const sentence of splitSentences(spokenResponse)) {
+    if (sentence.endsWith('?') || IMPERATIVE_ASK_REGEX.test(sentence)) break;
+    out.push(sentence);
+    if (out.length === 2) break;
+  }
+  return out.join(' ');
+};
+
+/**
+ * The question part of what the interviewer last said (e.g. the active follow-up), for
+ * "repeat" / "clarify" requests. "...: <question>" prefixes from earlier repeats are removed.
+ */
+const lastQuestionFrom = (text) => {
+  const sentences = splitSentences(text);
+  const qs = [];
+  for (let i = sentences.length - 1; i >= 0; i -= 1) {
+    if (sentences[i].endsWith('?') || IMPERATIVE_ASK_REGEX.test(sentences[i])) qs.unshift(sentences[i]);
+    else if (qs.length) break;
+  }
+  if (!qs.length) return '';
+  const joined = qs.join(' ');
+  const colon = joined.lastIndexOf(': ');
+  return colon >= 0 && colon < joined.length - 10 ? joined.slice(colon + 2).trim() : joined;
+};
+
+/**
+ * Text of the question the candidate is actually facing: the active prompt (which may be a
+ * follow-up) when it belongs to the current question, otherwise the blueprint question.
+ */
+const activeQuestionText = (session, currentQuestion) => {
+  const prompt = session?.activePrompt;
+  if (prompt?.text && currentQuestion && prompt.questionId === currentQuestion.questionId) {
+    const asked = lastQuestionFrom(prompt.text);
+    if (asked) return asked;
+  }
+  return questionText(currentQuestion);
+};
+
+const tokenSet = (text) =>
+  new Set(
+    String(text)
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 4)
+  );
+
+/**
+ * Ensure the canonical next blueprint question is actually spoken. The planner may
+ * personalise the wording; when the response does not recognisably contain the question,
+ * its own question sentences are DROPPED and the canonical question appended — never both,
+ * which previously made Shristi ask two versions of the same question back to back.
  */
 const ensureQuestionSpoken = (spokenResponse, question) => {
   const spoken = String(spokenResponse || '').trim();
@@ -36,22 +102,18 @@ const ensureQuestionSpoken = (spokenResponse, question) => {
   if (!prompt) return spoken;
   if (!spoken) return prompt;
 
-  const tokens = (text) =>
-    new Set(
-      String(text)
-        .toLowerCase()
-        .replace(/[^a-z0-9\s]/g, ' ')
-        .split(/\s+/)
-        .filter((w) => w.length >= 4)
-    );
-  const promptTokens = tokens(prompt);
+  const promptTokens = tokenSet(prompt);
   if (promptTokens.size === 0) return spoken;
-  const spokenTokens = tokens(spoken);
+  const spokenTokens = tokenSet(spoken);
   let overlap = 0;
   for (const w of promptTokens) if (spokenTokens.has(w)) overlap += 1;
-  if (overlap / promptTokens.size >= 0.5) return spoken;
+  const ratio = overlap / promptTokens.size;
+  if (ratio >= 0.5) return spoken;
   if (spoken.toLowerCase().includes(prompt.toLowerCase().slice(0, 30))) return spoken;
-  return `${spoken} ${prompt}`.trim();
+  // A close paraphrase that is itself phrased as the question is accepted as asked.
+  if (ratio >= 0.3 && spoken.endsWith('?')) return spoken;
+  const ack = extractAcknowledgement(spoken);
+  return `${ack} ${prompt}`.trim();
 };
 
 const buildDeterministicFallbackDecision = ({
@@ -64,7 +126,8 @@ const buildDeterministicFallbackDecision = ({
   classification = null,
 }) => {
   const intent = classification?.intent || null;
-  const currentText = questionText(currentQuestion);
+  // What the candidate is actually facing (may be a follow-up), not just the core question.
+  const currentText = activeQuestionText(session, currentQuestion);
 
   if (timeSnapshot.timeMode === 'TIME_EXPIRED') {
     return {
@@ -172,7 +235,9 @@ const buildDeterministicFallbackDecision = ({
     return {
       action: 'CLARIFY_OR_REPEAT',
       followUpType: 'CLARIFICATION',
-      spokenResponse: `Could you please clarify how that relates to ${target}, or share your thoughts on that topic?`,
+      spokenResponse: currentText
+        ? `I'm not sure how that relates to what I asked. Let's come back to it: ${target}`
+        : 'I am not sure how that relates to our topic. Could you tell me more about how it connects to the interview?',
       reasoning: 'Candidate answer was classified as off-topic.',
       fallbackUsed: true,
     };
@@ -295,6 +360,60 @@ const withMemoryFields = (decision, agentDecision, { keep = true } = {}) => ({
   referencedClaimIds: agentDecision?.referencedClaimIds || [],
 });
 
+// Planner intents for which the candidate DID respond to the question, so advancing is fine.
+const ANSWERED_INTENTS = new Set(['ANSWER', 'PARTIAL_ANSWER', 'DONT_KNOW', 'SKIP']);
+
+// Rejections caused only by the chosen ACTION being illegal right now (not by the content).
+const REPAIRABLE_REASONS = new Set([
+  'Action not permitted in current state',
+  'Follow-up limit reached',
+  'Insufficient remaining time for follow-up',
+  'Repeated follow-up',
+  'No unasked questions remaining in current stage',
+  'No remaining stages; must wrap up interview',
+  // NOT 'Wrap-up not allowed while questions or stages remain': a premature wrap-up's text is
+  // a goodbye, which must not be reused as an acknowledgement before the next question.
+]);
+
+/**
+ * Turn a rejected-but-understood planner proposal into the nearest legal advancing action,
+ * keeping the planner's acknowledgement. Returns null when no safe repair exists (non-answer
+ * intents, leakage, terminal sessions...), in which case the deterministic fallback is used.
+ */
+const repairRejectedProposal = ({
+  agentDecision,
+  validation,
+  allowedActions = [],
+  nextQuestionCandidate,
+  nextStageCandidate,
+  session,
+}) => {
+  if (!agentDecision || !REPAIRABLE_REASONS.has(validation?.reason)) return null;
+  if (agentDecision.action === 'WRAP_UP_INTERVIEW') return null;
+  if (!ANSWERED_INTENTS.has(agentDecision.intent)) return null;
+
+  const ack = extractAcknowledgement(agentDecision.spokenResponse) || pickAcknowledgement(session);
+  if (/\b(rubric|expected evidence|score)\b/i.test(ack)) return null;
+
+  if (nextQuestionCandidate && allowedActions.includes('MOVE_NEXT_QUESTION')) {
+    return {
+      action: 'MOVE_NEXT_QUESTION',
+      spokenResponse: `${ack} ${questionText(nextQuestionCandidate)}`.trim(),
+    };
+  }
+  if (nextStageCandidate && allowedActions.includes('ADVANCE_STAGE')) {
+    const title = nextStageCandidate.title || nextStageCandidate.stageName || 'the next section';
+    return { action: 'ADVANCE_STAGE', spokenResponse: `${ack} Let's move on to ${title}.`.trim() };
+  }
+  if (allowedActions.includes('WRAP_UP_INTERVIEW') && !nextQuestionCandidate && !nextStageCandidate) {
+    return {
+      action: 'WRAP_UP_INTERVIEW',
+      spokenResponse: `${ack} That brings us to the end of the interview. Thank you for practising with me today.`.trim(),
+    };
+  }
+  return null;
+};
+
 const resolveAdaptiveDecision = ({
   agentResult,
   session,
@@ -391,6 +510,49 @@ const resolveAdaptiveDecision = ({
       };
     }
 
+    // Repair before discarding: keep the planner's acknowledgement of the actual answer and
+    // substitute a legal action, instead of a canned "Thanks, that is helpful" fallback that
+    // ignores what the candidate said.
+    const repaired = repairRejectedProposal({
+      agentDecision,
+      validation,
+      allowedActions,
+      nextQuestionCandidate,
+      nextStageCandidate,
+      session,
+    });
+    if (repaired) {
+      const recheck = validateAdaptiveProposal({
+        proposedDecision: { ...agentDecision, ...repaired, recommendedNextQuestionId: null, recommendedNextStageId: null },
+        session,
+        blueprint,
+        currentStage,
+        currentQuestion,
+        nextQuestionCandidate,
+        nextStageCandidate,
+        followUpPolicy,
+        timeSnapshot,
+        allowedActions,
+        previousFollowUps,
+      });
+      if (recheck.valid) {
+        return {
+          ...withMemoryFields(
+            {
+              ...repaired,
+              followUpType: 'NONE',
+              reasoning: `${agentDecision.reasoning || ''} [repaired: ${validation.reason}]`.trim(),
+              fallbackUsed: false,
+              repaired: true,
+              validationWarnings: [...validation.warnings, `Repaired LLM action: ${validation.reason}`],
+            },
+            agentDecision
+          ),
+          policyValidated: true,
+        };
+      }
+    }
+
     return {
       ...withMemoryFields(buildDeterministicFallbackDecision(fallbackArgs), agentDecision),
       policyValidated: true,
@@ -410,4 +572,8 @@ module.exports = {
   resolveAdaptiveDecision,
   ensureQuestionSpoken,
   computeAllowedActions,
+  repairRejectedProposal,
+  extractAcknowledgement,
+  lastQuestionFrom,
+  activeQuestionText,
 };

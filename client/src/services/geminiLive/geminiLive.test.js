@@ -195,19 +195,50 @@ describe('live message router', () => {
 });
 
 describe('transcript accumulator', () => {
-  it('builds whole utterances with stable keys and marks interrupted AI speech', () => {
+  const rows = (out) => out.map((u) => [u.speaker, u.text, u.interrupted, u.idempotencyKey]);
+
+  it('builds whole utterances with stable keys and marks AI speech interrupted only on barge-in', () => {
     const out = [];
     const acc = createTranscriptAccumulator({ keyPrefix: 'k', onUtterance: (u) => out.push(u) });
     acc.addInput('I would use ');
-    acc.addInput('worker threads.');
+    acc.addInput('worker threads.', true); // finished -> candidate utterance closes
     acc.addOutput('Good. What ');
     acc.addOutput('about');
-    acc.addInput('Sorry—');
+    acc.interrupted(); // server barge-in signal
+    acc.addInput('Sorry—', true);
     acc.turnComplete();
-    expect(out.map((u) => [u.speaker, u.text, u.interrupted, u.idempotencyKey])).toEqual([
+    expect(rows(out)).toEqual([
       ['CANDIDATE', 'I would use worker threads.', false, 'k:in:1'],
       ['AI', 'Good. What about', true, 'k:out:2'],
       ['CANDIDATE', 'Sorry—', false, 'k:in:3'],
+    ]);
+  });
+
+  it('a trailing input-transcription chunk stays with the answer and does not split or interrupt the AI turn', () => {
+    const out = [];
+    const acc = createTranscriptAccumulator({ keyPrefix: 'k', onUtterance: (u) => out.push(u) });
+    acc.addInput('I would add an index');
+    acc.addOutput('Good. Which ');
+    acc.addInput(' on the user id.'); // late chunk of the SAME answer, transcribed after Shristi started
+    acc.addOutput('columns would you index?');
+    acc.turnComplete();
+    expect(rows(out)).toEqual([
+      ['CANDIDATE', 'I would add an index on the user id.', false, 'k:in:1'],
+      ['AI', 'Good. Which columns would you index?', false, 'k:out:2'],
+    ]);
+  });
+
+  it('candidate speech that starts during AI speech is ordered after it', () => {
+    const out = [];
+    const acc = createTranscriptAccumulator({ keyPrefix: 'k', onUtterance: (u) => out.push(u) });
+    acc.addOutput('Let us move to databases. ');
+    acc.addInput('Okay', true); // starts after the AI utterance began
+    acc.addOutput('How do indexes work?');
+    acc.turnComplete();
+    expect(rows(out)).toEqual([
+      ['AI', 'Let us move to databases.', false, 'k:out:1'],
+      ['CANDIDATE', 'Okay', false, 'k:in:2'],
+      ['AI', 'How do indexes work?', false, 'k:out:3'],
     ]);
   });
 });
