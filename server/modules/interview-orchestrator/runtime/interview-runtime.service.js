@@ -163,6 +163,27 @@ const createInterviewRuntimeService = ({
     return res.modifiedCount === 1;
   };
 
+  /**
+   * Keep the turn lock alive while a long turn runs (slow LLM retries + speech synthesis can
+   * exceed TURN_LOCK_MS; audit M5-12). Renews every third of the lock window; stops on its own
+   * if the lock is no longer ours. Returns a stop function.
+   */
+  const startTurnLockHeartbeat = (sessionObjectId, key) => {
+    const lockMs = env.INTERVIEW_ORCHESTRATOR_TURN_LOCK_MS;
+    const timer = setInterval(() => {
+      InterviewSession.updateOne(
+        { _id: sessionObjectId, 'turnLock.key': key },
+        { $set: { 'turnLock.expiresAt': new Date(Date.now() + lockMs) } }
+      )
+        .then((res) => {
+          if (res.matchedCount === 0) clearInterval(timer);
+        })
+        .catch(() => {});
+    }, Math.max(1000, Math.floor(lockMs / 3)));
+    if (typeof timer.unref === 'function') timer.unref();
+    return () => clearInterval(timer);
+  };
+
   const releaseTurnLock = async (sessionObjectId, key) => {
     await InterviewSession.updateOne(
       { _id: sessionObjectId, 'turnLock.key': key },
@@ -1008,7 +1029,8 @@ const createInterviewRuntimeService = ({
 
     // Acquire the per-session processing lock. A duplicate submission of the SAME turn waits
     // for the in-flight one and replays it; a DIFFERENT concurrent turn is rejected (409).
-    const lockDeadline = Date.now() + env.INTERVIEW_ORCHESTRATOR_TURN_LOCK_MS;
+    // A same-turn duplicate keeps waiting while the original renews its lock, up to a cap.
+    const lockDeadline = Date.now() + 3 * env.INTERVIEW_ORCHESTRATOR_TURN_LOCK_MS;
     let lockAcquired = await acquireTurnLock(session._id, idempotencyKey);
     while (!lockAcquired) {
       const inFlight = await InterviewSession.findById(session._id).select('turnLock').lean();
@@ -1027,6 +1049,7 @@ const createInterviewRuntimeService = ({
       lockAcquired = await acquireTurnLock(session._id, idempotencyKey);
     }
 
+    const stopLockHeartbeat = startTurnLockHeartbeat(session._id, idempotencyKey);
     try {
       // Re-check after acquiring the lock: the same turn may have committed meanwhile.
       const committed = await InterviewTurn.findOne({ sessionId: session._id, idempotencyKey });
@@ -1057,6 +1080,7 @@ const createInterviewRuntimeService = ({
       stopTotalTimer({ sessionId: session.sessionId, outcome: 'error' });
       throw err;
     } finally {
+      stopLockHeartbeat();
       await releaseTurnLock(session._id, idempotencyKey);
     }
   };

@@ -467,3 +467,61 @@ describe('GeminiLiveClient', () => {
     expect(client.resumptionHandle).toBe(null);
   });
 });
+
+describe('GeminiLiveClient transcript durability (audit V-4)', () => {
+  const instantQueue = () => createM5SyncQueue({ maxAttempts: 1, sleep: async () => {} });
+
+  it('keeps a transcript write that failed (network) and sends it on tab close', async () => {
+    const sdk = makeFakeSdk();
+    const api = makeApi();
+    api.persistLiveTurn.mockRejectedValue(new Error('network down'));
+    api.persistLiveTurnOnUnload = vi.fn(() => true);
+    const client = new GeminiLiveClient({ sessionId: 's1', api, sdkFactory: sdk.factory, syncQueue: instantQueue() });
+    await client.connect({ consentGranted: true });
+    sdk.sessions[0].callbacks.onmessage({ serverContent: { inputTranscription: { text: 'My answer.' } } });
+    client.transcripts.flushAll();
+    await client.queue.drain();
+    await flush();
+    expect(client.unsynced.size).toBe(1);
+    expect(client.flushOnPageHide()).toBe(1);
+    const [, payload] = api.persistLiveTurnOnUnload.mock.calls[0];
+    expect(payload.text).toBe('My answer.');
+    expect(payload.idempotencyKey).toBeTruthy();
+    clearTimeout(client.unsyncedTimer);
+  });
+
+  it('forgets a write M5 rejected (4xx) and clears confirmed ones', async () => {
+    const sdk = makeFakeSdk();
+    const api = makeApi();
+    const rejected = Object.assign(new Error('bad'), { response: { status: 400 } });
+    api.persistLiveTurn.mockRejectedValueOnce(rejected).mockResolvedValue({ persisted: true });
+    const client = new GeminiLiveClient({ sessionId: 's1', api, sdkFactory: sdk.factory, syncQueue: instantQueue() });
+    await client.connect({ consentGranted: true });
+    const { onmessage } = sdk.sessions[0].callbacks;
+    onmessage({ serverContent: { inputTranscription: { text: 'First.' } } });
+    client.transcripts.flushAll();
+    onmessage({ serverContent: { outputTranscription: { text: 'Second.' } } });
+    client.transcripts.flushAll();
+    await client.queue.drain();
+    await flush();
+    expect(client.unsynced.size).toBe(0);
+    expect(client.unsyncedTimer).toBe(null);
+  });
+
+  it('retries a failed write on disconnect before closing', async () => {
+    const sdk = makeFakeSdk();
+    const api = makeApi();
+    api.persistLiveTurn.mockRejectedValueOnce(new Error('network down')).mockResolvedValue({ persisted: true });
+    const client = new GeminiLiveClient({ sessionId: 's1', api, sdkFactory: sdk.factory, syncQueue: instantQueue() });
+    await client.connect({ consentGranted: true });
+    sdk.sessions[0].callbacks.onmessage({ serverContent: { inputTranscription: { text: 'Answer.' } } });
+    client.transcripts.flushAll();
+    await client.queue.drain();
+    await flush();
+    expect(client.unsynced.size).toBe(1);
+    await client.disconnect();
+    await flush();
+    expect(api.persistLiveTurn).toHaveBeenCalledTimes(2);
+    expect(client.unsynced.size).toBe(0);
+  });
+});

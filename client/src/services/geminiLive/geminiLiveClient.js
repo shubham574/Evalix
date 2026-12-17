@@ -16,6 +16,8 @@ const randomId = () =>
     : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
 
 const MAX_RECONNECT_ATTEMPTS = 3;
+const MAX_UNSYNCED_RETRY_ROUNDS = 5;
+const UNSYNCED_RETRY_DELAY_MS = 3000;
 
 /**
  * Browser-side Gemini Live session for one interview.
@@ -63,6 +65,9 @@ export class GeminiLiveClient {
     this.inFlightTools = new Map();
     this.suppressAudioUntilTurnEnd = false;
     this.metrics = {};
+    this.unsynced = new Map(); // idempotencyKey -> utterance not yet confirmed by M5
+    this.unsyncedTimer = null;
+    this.unsyncedRetries = 0;
 
     this.transcripts = createTranscriptAccumulator({
       keyPrefix: `live:${randomId()}`,
@@ -290,9 +295,49 @@ export class GeminiLiveClient {
 
   persistUtterance(utterance) {
     this.cb.onTranscript({ ...utterance, final: true });
+    this.syncUtterance(utterance);
+  }
+
+  /**
+   * Write one utterance through the ordered M5 queue. A write that still fails after the
+   * queue's own retries is kept (bounded) and retried later instead of being dropped, and is
+   * sent with a keepalive request if the tab closes first (audit V-4).
+   */
+  syncUtterance(utterance) {
+    const key = utterance.idempotencyKey;
+    this.unsynced.set(key, utterance);
     this.queue
       .enqueue(() => this.api.persistLiveTurn(this.sessionId, utterance))
-      .catch((err) => this.cb.onError({ code: 'LIVE_TRANSCRIPT_SYNC_FAILED', message: err?.message || 'Transcript sync failed', soft: true }));
+      .then(() => this.unsynced.delete(key))
+      .catch((err) => {
+        const status = err?.response?.status ?? err?.status;
+        if (status && status >= 400 && status < 500 && status !== 429) {
+          this.unsynced.delete(key); // rejected by M5 (not transient): retrying cannot help
+        } else {
+          this.scheduleUnsyncedRetry();
+        }
+        this.cb.onError({ code: 'LIVE_TRANSCRIPT_SYNC_FAILED', message: err?.message || 'Transcript sync failed', soft: true });
+      });
+  }
+
+  scheduleUnsyncedRetry() {
+    if (this.unsyncedTimer || this.unsyncedRetries >= MAX_UNSYNCED_RETRY_ROUNDS) return;
+    this.unsyncedRetries += 1;
+    this.unsyncedTimer = setTimeout(() => {
+      this.unsyncedTimer = null;
+      for (const u of [...this.unsynced.values()]) this.syncUtterance(u);
+    }, UNSYNCED_RETRY_DELAY_MS * this.unsyncedRetries);
+  }
+
+  /** Tab is closing: finish partial utterances and send everything unsent with keepalive. */
+  flushOnPageHide() {
+    this.transcripts.flushAll();
+    if (typeof this.api.persistLiveTurnOnUnload !== 'function') return 0;
+    let sent = 0;
+    for (const u of this.unsynced.values()) {
+      if (this.api.persistLiveTurnOnUnload(this.sessionId, u)) sent += 1;
+    }
+    return sent;
   }
 
   handleToolCalls(calls) {
@@ -403,6 +448,13 @@ export class GeminiLiveClient {
       }
     }
     this.liveSession = null;
+    await this.queue.drain();
+    if (this.unsyncedTimer) {
+      clearTimeout(this.unsyncedTimer);
+      this.unsyncedTimer = null;
+    }
+    // Last chance for writes that failed earlier (idempotent), then wait for them too.
+    for (const u of [...this.unsynced.values()]) this.syncUtterance(u);
     await this.queue.drain();
     this.resumptionHandle = null;
     this.tokenInfo = null;

@@ -69,7 +69,14 @@ export const useGeminiLive = ({ sessionId, onCompleted, onFallback } = {}) => {
       await playback.unlock(); // inside the user's click: satisfies autoplay policy
       const client = getClient();
       await client.connect({ consentGranted });
-      await mic.start();
+      try {
+        await mic.start();
+      } catch (err) {
+        // No microphone (denied / missing): do not leave a billed Live socket open (audit V-5).
+        await client.disconnect().catch(() => {});
+        clientRef.current = null;
+        throw err;
+      }
     },
     [getClient, mic, playback]
   );
@@ -79,7 +86,7 @@ export const useGeminiLive = ({ sessionId, onCompleted, onFallback } = {}) => {
     if (!client) return;
     playback.clear();
     client.pauseLocal();
-    mic.setMuted(true);
+    mic.stop(); // release the device while paused (muting kept the mic open; audit V-5)
     await evalixV1.pauseSession(sessionId).catch(() => null);
   }, [mic, playback, sessionId]);
 
@@ -87,8 +94,9 @@ export const useGeminiLive = ({ sessionId, onCompleted, onFallback } = {}) => {
     const client = clientRef.current;
     if (!client) return;
     await evalixV1.resumeSession(sessionId).catch(() => null);
-    mic.setMuted(false);
     await client.resume();
+    await mic.start();
+    mic.setMuted(false);
   }, [mic, sessionId]);
 
   const interrupt = useCallback(() => {
@@ -127,10 +135,18 @@ export const useGeminiLive = ({ sessionId, onCompleted, onFallback } = {}) => {
     [mic, playback, sessionId]
   );
 
-  // Stop the mic once the interview is over.
+  // Stop the mic once the interview is over, and while paused (including a pause the
+  // interviewer requested through the pause_interview tool).
   useEffect(() => {
-    if (state === VOICE_STATES.COMPLETED) stopMic();
+    if (state === VOICE_STATES.COMPLETED || state === VOICE_STATES.PAUSED) stopMic();
   }, [state, stopMic]);
+
+  // Tab closing / navigating away: send unsent transcript turns with keepalive (audit V-4).
+  useEffect(() => {
+    const onPageHide = () => clientRef.current?.flushOnPageHide();
+    window.addEventListener('pagehide', onPageHide);
+    return () => window.removeEventListener('pagehide', onPageHide);
+  }, []);
 
   useEffect(
     () => () => {

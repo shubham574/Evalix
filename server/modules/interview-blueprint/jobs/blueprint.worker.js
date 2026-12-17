@@ -1,4 +1,5 @@
 const os = require('os');
+const { withLeaseSignal } = require('../../common/jobs/lease-abort');
 const env = require('../../../config/env');
 const blueprintJobRepo = require('./blueprint-job.repository');
 const { processBlueprintJob, reconcilePendingBlueprints } = require('../planner/blueprint-orchestrator');
@@ -22,7 +23,7 @@ class BlueprintWorker extends LeasePollingWorker {
       wakeQueue: JOB_QUEUES.INTERVIEW_BLUEPRINT,
       enabled: env.INTERVIEW_BLUEPRINT_ENABLED,
       claim: (args) => blueprintJobRepo.claimNextJob(args),
-      process: (job) => processBlueprintJob(job, { llmProvider: this.llmProvider }),
+      process: (job, { signal } = {}) => processBlueprintJob(job, { llmProvider: withLeaseSignal(this.llmProvider, signal) }),
       renew: (job, ms) => blueprintJobRepo.renewJobLease(job, ms),
       recover: () => blueprintJobRepo.recoverExpiredLeases(),
       onStart: () => reconcilePendingBlueprints(),

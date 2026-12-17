@@ -6,10 +6,12 @@
  *   never stops the poll loop; the worker backs off and keeps polling
  * - only one claim loop runs at a time, so concurrency limits hold
  * - each in-flight job's lease is renewed while it runs, so long LLM calls are not re-claimed
- *   by another worker mid-flight
+ *   by another worker mid-flight; if renewal finds the lease lost, the job's signal is aborted
+ *   so it stops instead of running twice (audit D-5)
  * - exhausted expired leases are failed periodically instead of staying PROCESSING forever
  */
 const { onQueueWake } = require('./job-wake');
+const { LeaseLostError } = require('./lease-abort');
 
 class LeasePollingWorker {
   /**
@@ -20,7 +22,8 @@ class LeasePollingWorker {
    * @param {number} options.leaseMs
    * @param {number} [options.pollIntervalMs]
    * @param {(args: {workerId: string, leaseMs: number}) => Promise<object|null>} options.claim
-   * @param {(job: object) => Promise<unknown>} options.process
+   * @param {(job: object, ctx: {signal: AbortSignal}) => Promise<unknown>} options.process
+   *        ctx.signal aborts when the job's lease is lost (pass it to LLM calls; see lease-abort.js)
    * @param {(job: object, leaseMs: number) => Promise<object|null>} [options.renew]
    * @param {() => Promise<unknown>} [options.recover]  periodic maintenance (exhausted leases, outbox sweeps)
    * @param {number} [options.recoverIntervalMs]      defaults to max(5s, leaseMs)
@@ -141,12 +144,14 @@ class LeasePollingWorker {
 
   _runJob(job) {
     this.activeCount += 1;
-    const heartbeat = this._startHeartbeat(job);
+    const controller = new AbortController();
+    const heartbeat = this._startHeartbeat(job, controller);
 
     Promise.resolve()
-      .then(() => this._process(job))
+      .then(() => this._process(job, { signal: controller.signal }))
       .catch((err) => {
-        console.error(`${this.name} job failure:`, err.message);
+        if (controller.signal.aborted) console.warn(`${this.name} job stopped: lease lost (another worker owns it now).`);
+        else console.error(`${this.name} job failure:`, err.message);
       })
       .finally(() => {
         heartbeat();
@@ -156,7 +161,7 @@ class LeasePollingWorker {
   }
 
   /** Renew the job's lease every leaseMs/3 while it runs. Returns a stop function. */
-  _startHeartbeat(job) {
+  _startHeartbeat(job, controller = null) {
     if (!this._renew || !this.leaseMs) return () => {};
     let inFlight = false;
     const interval = Math.max(1000, Math.floor(this.leaseMs / 3));
@@ -165,7 +170,12 @@ class LeasePollingWorker {
       inFlight = true;
       try {
         const renewed = await this._renew(job, this.leaseMs);
-        if (!renewed) clearInterval(timer); // lease lost; fenced writes will be ignored
+        if (!renewed) {
+          // Lease lost (re-claimed after expiry, or finished elsewhere): fenced writes are
+          // already ignored; also stop the job so it does not keep spending LLM calls.
+          clearInterval(timer);
+          if (controller && !controller.signal.aborted) controller.abort(new LeaseLostError());
+        }
       } catch (_) {
         // transient DB error: try again on the next beat, before the lease expires
       } finally {

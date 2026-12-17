@@ -1,4 +1,5 @@
 const os = require('os');
+const { withLeaseSignal } = require('../../common/jobs/lease-abort');
 const env = require('../../../config/env');
 const analysisJobRepo = require('./analysis-job.repository');
 const {
@@ -27,7 +28,7 @@ class AnalysisWorker extends LeasePollingWorker {
       wakeQueue: JOB_QUEUES.CANDIDATE_ANALYSIS,
       enabled: env.CANDIDATE_INTELLIGENCE_ENABLED,
       claim: (args) => analysisJobRepo.claimNextJob(args),
-      process: (job) => processAnalysisJob(job, { llmProvider: this.llmProvider }),
+      process: (job, { signal } = {}) => processAnalysisJob(job, { llmProvider: withLeaseSignal(this.llmProvider, signal) }),
       renew: (job, ms) => analysisJobRepo.renewJobLease(job, ms),
       recover: () => analysisJobRepo.recoverExpiredLeases(),
       onStart: () => reconcilePendingAnalyses(),

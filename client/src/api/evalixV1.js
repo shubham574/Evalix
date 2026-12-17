@@ -1,4 +1,4 @@
-import api from './axios';
+import api, { API_BASE_URL, getLastAuthToken } from './axios';
 import { API } from './endpoints';
 
 const unwrap = (res) => res?.data?.data ?? res?.data;
@@ -71,6 +71,26 @@ export const evalixV1 = {
     unwrap(await api.post(API.V1.SESSIONS.LIVE_TOOLS(sessionId), { callId, name, args: args || {} })),
   persistLiveTurn: async (sessionId, payload) =>
     unwrap(await api.post(API.V1.SESSIONS.LIVE_TURNS(sessionId), payload)),
+  /**
+   * Fire-and-forget transcript write that survives tab close (fetch keepalive). Idempotent on
+   * the server (idempotencyKey), so sending a turn that also went through the queue is safe.
+   */
+  persistLiveTurnOnUnload: (sessionId, payload) => {
+    const token = getLastAuthToken();
+    if (!token || typeof fetch !== 'function') return false;
+    try {
+      fetch(`${API_BASE_URL}${API.V1.SESSIONS.LIVE_TURNS(sessionId)}`, {
+        method: 'POST',
+        keepalive: true,
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+      return true;
+    } catch {
+      return false;
+    }
+  },
   fallbackToLegacyVoice: async (sessionId, reason = 'LIVE_VOICE_FAILURE') =>
     unwrap(await api.post(API.V1.SESSIONS.VOICE_PROVIDER(sessionId), { voiceProvider: 'LEGACY', reason })),
 

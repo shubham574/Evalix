@@ -1257,10 +1257,11 @@ const LiveInterview = () => {
       const intakeId = intake.intakeId || intake._id || intake.id;
 
       setPipelineStatus('Module 1: Uploading Resume & Job Description...');
-      await evalixV1.uploadResume(intakeId, resumeFile);
-      if (jdFile) {
-        await evalixV1.uploadJobDescription(intakeId, jdFile);
-      }
+      // Independent uploads: run them together (the server no longer serialises them).
+      await Promise.all([
+        evalixV1.uploadResume(intakeId, resumeFile),
+        jdFile ? evalixV1.uploadJobDescription(intakeId, jdFile) : null,
+      ]);
       await evalixV1.submitIntake(intakeId);
 
       setPipelineStatus('Module 2: Extracting structured Resume & JD intelligence...');
@@ -1300,9 +1301,9 @@ const LiveInterview = () => {
       await evalixV1.completeCandidateReview(intakeId);
 
       setPipelineStatus('Module 4: Generating & locking interview blueprint...');
-      await evalixV1.generateBlueprint(intakeId, {
-        targetQuestionCount: Number(totalQuestions) || 5,
-      });
+      // The blueprint is sized by the interview duration; a question count is only honoured
+      // for focused practice (maxQuestions at session creation).
+      await evalixV1.generateBlueprint(intakeId, {});
       await pollUntil(
         () => evalixV1.getBlueprintStatus(intakeId),
         (s) => {

@@ -9,10 +9,10 @@ const { CandidateAnalysisJob } = require('../../modules/candidate-intelligence/j
 const runMigration = async () => {
   await connectDB();
   await Promise.all([
-    CandidateJobAnalysis.syncIndexes(),
-    CandidateRequirementAssessment.syncIndexes(),
-    CandidateClaimReview.syncIndexes(),
-    CandidateAnalysisJob.syncIndexes(),
+    CandidateJobAnalysis.createIndexes(),
+    CandidateRequirementAssessment.createIndexes(),
+    CandidateClaimReview.createIndexes(),
+    CandidateAnalysisJob.createIndexes(),
   ]);
   console.log('Module 3 candidate intelligence indexes synchronized successfully.');
   await mongoose.connection.close();

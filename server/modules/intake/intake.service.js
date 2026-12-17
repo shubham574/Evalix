@@ -4,7 +4,7 @@ const { emitIntakeSubmitted } = require('../common/events/intakeEvents');
 const { requireCandidateProfile } = require('../candidate/candidate.service');
 const jobProfileRepo = require('../job-profile/jobProfile.repository');
 const documentRepo = require('../documents/document.repository');
-const { storeCandidateDocument, toPublicDocumentDTO } = require('../documents/document.service');
+const { storeAndPersistDocument, persistPreparedDocument, toPublicDocumentDTO } = require('../documents/document.service');
 const intakeRepo = require('./intake.repository');
 
 const toTargetJobDTO = (job) => {
@@ -118,29 +118,23 @@ const uploadIntakeResume = async (userId, intakeId, file) => {
     );
   }
 
-  return withTransaction(async (session) => {
-    const { document, deduplicated } = await storeCandidateDocument({
-      candidateProfileId: intake.candidateProfileId,
-      userId,
-      documentType: 'RESUME',
-      file,
-      session,
-    });
-
-    await intakeRepo.updateByIdAndUser(
-      intake._id,
-      userId,
-      { resumeDocumentId: document._id },
-      null,
-      session
-    );
-
-    return {
-      intakeId: String(intake._id),
-      deduplicated,
-      document: toPublicDocumentDTO(document),
-    };
+  // File validation, malware scan and storage happen before the transaction (audit P-8).
+  const { document, deduplicated } = await storeAndPersistDocument({
+    candidateProfileId: intake.candidateProfileId,
+    documentType: 'RESUME',
+    file,
+    persist: (prepared) =>
+      withTransaction(async (session) => {
+        const stored = await persistPreparedDocument({ candidateProfileId: intake.candidateProfileId, userId, prepared, session });
+        await intakeRepo.updateByIdAndUser(intake._id, userId, { resumeDocumentId: stored.document._id }, null, session);
+        return stored;
+      }),
   });
+  return {
+    intakeId: String(intake._id),
+    deduplicated,
+    document: toPublicDocumentDTO(document),
+  };
 };
 
 /**
@@ -159,29 +153,24 @@ const uploadIntakeJobDescription = async (userId, intakeId, file) => {
     );
   }
 
-  return withTransaction(async (session) => {
-    const { document, deduplicated } = await storeCandidateDocument({
-      candidateProfileId: intake.candidateProfileId,
-      userId,
-      documentType: 'JOB_DESCRIPTION',
-      file,
-      session,
-    });
-
-    await jobProfileRepo.updateByIdAndUser(
-      intake.targetJobProfileId,
-      userId,
-      { jobDescriptionDocumentId: document._id },
-      session
-    );
-
-    return {
-      intakeId: String(intake._id),
-      targetJobProfileId: String(intake.targetJobProfileId),
-      deduplicated,
-      document: toPublicDocumentDTO(document),
-    };
+  // File validation, malware scan and storage happen before the transaction (audit P-8).
+  const { document, deduplicated } = await storeAndPersistDocument({
+    candidateProfileId: intake.candidateProfileId,
+    documentType: 'JOB_DESCRIPTION',
+    file,
+    persist: (prepared) =>
+      withTransaction(async (session) => {
+        const stored = await persistPreparedDocument({ candidateProfileId: intake.candidateProfileId, userId, prepared, session });
+        await jobProfileRepo.updateByIdAndUser(intake.targetJobProfileId, userId, { jobDescriptionDocumentId: stored.document._id }, session);
+        return stored;
+      }),
   });
+  return {
+    intakeId: String(intake._id),
+    targetJobProfileId: String(intake.targetJobProfileId),
+    deduplicated,
+    document: toPublicDocumentDTO(document),
+  };
 };
 
 /**

@@ -9,10 +9,10 @@ const InterviewEvent = require('../../modules/interview-orchestrator/events/inte
 const runMigration = async () => {
   await mongoose.connect(env.MONGODB_URI);
   await Promise.all([
-    InterviewSession.syncIndexes(),
-    InterviewTurn.syncIndexes(),
-    SessionMemory.syncIndexes(),
-    InterviewEvent.syncIndexes(),
+    InterviewSession.createIndexes(),
+    InterviewTurn.createIndexes(),
+    SessionMemory.createIndexes(),
+    InterviewEvent.createIndexes(),
   ]);
   console.log('Module 5 interview orchestrator indexes synchronized.');
   await mongoose.disconnect();

@@ -52,8 +52,17 @@ const markSecurityStatus = async (documentId, securityStatus, session = null) =>
   );
 };
 
+const setStorageKey = async (documentId, storageKey, session = null) => {
+  return CandidateDocument.findOneAndUpdate(
+    { _id: documentId },
+    { $set: { storageKey } },
+    { returnDocument: 'after', ...(session ? { session } : {}) }
+  );
+};
+
 module.exports = {
   createDocument,
+  setStorageKey,
   markSecurityStatus,
   findByIdAndUser,
   findByChecksum,

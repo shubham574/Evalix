@@ -32,15 +32,15 @@ const {
 const runMigration = async () => {
   await mongoose.connect(env.MONGODB_URI);
   await Promise.all([
-    StudentPracticeReport.syncIndexes(),
-    DecisionSupportReport.syncIndexes(),
-    CandidateDevelopmentPlan.syncIndexes(),
-    DevelopmentProgressEvent.syncIndexes(),
-    EvaluationQualityReport.syncIndexes(),
-    EvaluationCalibrationObservation.syncIndexes(),
-    EvaluationCalibrationSummary.syncIndexes(),
-    RecruiterDecisionRecord.syncIndexes(),
-    DecisionIntelligenceJob.syncIndexes(),
+    StudentPracticeReport.createIndexes(),
+    DecisionSupportReport.createIndexes(),
+    CandidateDevelopmentPlan.createIndexes(),
+    DevelopmentProgressEvent.createIndexes(),
+    EvaluationQualityReport.createIndexes(),
+    EvaluationCalibrationObservation.createIndexes(),
+    EvaluationCalibrationSummary.createIndexes(),
+    RecruiterDecisionRecord.createIndexes(),
+    DecisionIntelligenceJob.createIndexes(),
   ]);
   console.log('Module 7 decision intelligence indexes synchronized.');
   await mongoose.disconnect();

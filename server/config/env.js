@@ -17,11 +17,27 @@ if (
   );
 }
 
+// Signing secret for document download links (audit S-7). Never a well-known string: production
+// and staging must configure one; elsewhere an unset secret gets a random per-process value
+// (links then work only on the process that issued them, until restart; TTL is minutes).
+const resolveDocumentSigningSecret = () => {
+  const configured = process.env.DOCUMENT_SIGNING_SECRET || process.env.JWT_SECRET;
+  if (configured) return configured;
+  if (['production', 'staging'].includes(nodeEnv)) {
+    throw new Error(`DOCUMENT_SIGNING_SECRET must be set when NODE_ENV=${nodeEnv}`);
+  }
+  if (nodeEnv !== 'test') {
+    console.warn('[config] DOCUMENT_SIGNING_SECRET is not set; using a random per-process secret.');
+  }
+  return require('crypto').randomBytes(32).toString('hex');
+};
+
 module.exports = {
   PORT: process.env.PORT || 5000,
   NODE_ENV: nodeEnv,
   MONGODB_URI: process.env.MONGODB_URI,
-  JWT_SECRET: process.env.JWT_SECRET || 'fallback-secret-key',
+  // No fallback (audit S-7); nothing in the v1 API signs JWTs (Clerk issues the tokens).
+  JWT_SECRET: process.env.JWT_SECRET || null,
   JWT_EXPIRE: process.env.JWT_EXPIRE || '7d',
   GEMINI_API_KEY: process.env.GEMINI_API_KEY,
   LIVE_INTERVIEW_GEMINI_API_KEY: process.env.LIVE_INTERVIEW_GEMINI_API_KEY,
@@ -36,8 +52,7 @@ module.exports = {
   MAX_DOCUMENT_SIZE_BYTES: Number(process.env.MAX_DOCUMENT_SIZE_BYTES) || 5 * 1024 * 1024, // 5MB default
   DOCUMENT_SIGNED_URL_TTL_SECONDS: Number(process.env.DOCUMENT_SIGNED_URL_TTL_SECONDS) || 300,
   DOCUMENT_RETENTION_DAYS: Number(process.env.DOCUMENT_RETENTION_DAYS) || 90,
-  DOCUMENT_SIGNING_SECRET:
-    process.env.DOCUMENT_SIGNING_SECRET || process.env.JWT_SECRET || 'evalix-doc-signing-dev-secret',
+  DOCUMENT_SIGNING_SECRET: resolveDocumentSigningSecret(),
   // Built-in static malware scanner runs by default; set MALWARE_SCAN_ENABLED=false to disable (not recommended).
   MALWARE_SCAN_ENABLED: process.env.MALWARE_SCAN_ENABLED !== 'false',
   // Optional ClamAV (clamd) engine, used in addition to the built-in scanner when CLAMAV_HOST is set.
@@ -313,4 +328,9 @@ module.exports = {
   INTERVIEW_STRATEGY_ENABLED: process.env.INTERVIEW_STRATEGY_ENABLED !== 'false',
   // Optional JSON override of the ranking weights, e.g. {"importance":0.25,"order":0.1}.
   INTERVIEW_STRATEGY_WEIGHTS: process.env.INTERVIEW_STRATEGY_WEIGHTS || '',
+  // Extraction reconciliation only re-enqueues intakes submitted within this window (audit P-7).
+  DOCUMENT_EXTRACTION_RECONCILE_MAX_AGE_MS: Number(process.env.DOCUMENT_EXTRACTION_RECONCILE_MAX_AGE_MS) || 3 * 24 * 60 * 60 * 1000,
+  // Legacy Gemini speech fallbacks (audit V-7): per-attempt timeout and total budget.
+  GEMINI_SPEECH_CALL_TIMEOUT_MS: Number(process.env.GEMINI_SPEECH_CALL_TIMEOUT_MS) || 20000,
+  GEMINI_SPEECH_TOTAL_BUDGET_MS: Number(process.env.GEMINI_SPEECH_TOTAL_BUDGET_MS) || 45000,
 };

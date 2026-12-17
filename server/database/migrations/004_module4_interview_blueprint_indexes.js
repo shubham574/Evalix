@@ -7,8 +7,8 @@ const { BlueprintJob } = require('../../modules/interview-blueprint/jobs/bluepri
 const runMigration = async () => {
   await connectDB();
   await Promise.all([
-    InterviewBlueprint.syncIndexes(),
-    BlueprintJob.syncIndexes(),
+    InterviewBlueprint.createIndexes(),
+    BlueprintJob.createIndexes(),
   ]);
   console.log('Module 4 interview blueprint indexes synchronized successfully.');
   await mongoose.connection.close();
