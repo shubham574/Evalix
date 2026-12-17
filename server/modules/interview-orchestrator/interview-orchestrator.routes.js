@@ -285,6 +285,7 @@ candidateSessionRouter.post(
 candidateSessionRouter.get('/:sessionId', controller.getSession);
 candidateSessionRouter.get('/:sessionId/transcript', controller.getTranscript);
 candidateSessionRouter.get('/:sessionId/progress', controller.getProgress);
+candidateSessionRouter.get('/:sessionId/strategy', controller.getStrategy);
 
 // 3. Internal Orchestrator / Module 6 endpoints
 const internalSessionRouter = express.Router();

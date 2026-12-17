@@ -358,6 +358,8 @@ const withMemoryFields = (decision, agentDecision, { keep = true } = {}) => ({
   intent: agentDecision?.intent || null,
   difficultyAdjustment: agentDecision?.difficultyAdjustment || null,
   referencedClaimIds: agentDecision?.referencedClaimIds || [],
+  focusConcept: keep ? agentDecision?.focusConcept || null : null,
+  recommendedNextQuestionId: agentDecision?.recommendedNextQuestionId || null,
 });
 
 // Planner intents for which the candidate DID respond to the question, so advancing is fine.

@@ -67,6 +67,30 @@ const TOOL_ARG_SCHEMAS = {
 
 const LIVE_TOOL_ALLOWLIST = Object.freeze(Object.keys(TOOL_ARG_SCHEMAS));
 
+/**
+ * Record an executed Live action in the interview strategy (dynamic follow-up registry, focus,
+ * checkpoints). Same idempotent SessionMemory update as the text path, keyed by the tool call
+ * id, so a replayed tool call is a no-op. Best effort: progression is already committed by M5.
+ */
+const recordLiveStrategyEvent = async (session, state, callId, event) => {
+  if (!state.strategyTurn?.enabled) return;
+  try {
+    await updateSessionMemoryAfterTurn(
+      session._id,
+      {
+        turnNumber: Math.max(1, Number(session.totalTurnCount || 1)),
+        speaker: 'AI',
+        turnKey: `live_strategy:${callId}`,
+        strategyEvent: { ...event, key: `${event.kind}:live:${callId}` },
+      },
+      null,
+      { strategyInit: state.strategyLoad?.recovered ? state.strategyLoad.state : null }
+    );
+  } catch (err) {
+    console.warn(`[strategy] Live strategy update failed for ${session.sessionId}: ${err.message}`);
+  }
+};
+
 const defaultTokenClientFactory = () => {
   // Lazy require keeps the SDK out of code paths (and tests) that never mint tokens.
   const { GoogleGenAI } = require('@google/genai');
@@ -364,6 +388,7 @@ const createGeminiLiveService = ({ runtime, tokenClientFactory = defaultTokenCli
         nextQuestionCandidate: state.nextQuestionCandidate,
         spokenResponse: args.followUpText,
         now,
+        selectQuestionForStage: state.strategyTurn?.selectForStage,
       });
       const saved = await persistProgression(session, expectedVersion, {
         'liveVoice.pendingAiTurn': {
@@ -374,6 +399,19 @@ const createGeminiLiveService = ({ runtime, tokenClientFactory = defaultTokenCli
         },
       });
       if (!saved) return { approved: false, stale: true, guidance: 'The interview state changed. Call get_current_question.' };
+      await recordLiveStrategyEvent(saved, state, args.__callId, {
+        kind: 'ACTION',
+        action: 'ASK_FOLLOW_UP',
+        questionId: state.currentQuestion.questionId,
+        competencyId: getQuestionCompetencyId(state.currentQuestion),
+        isFollowUp: true,
+        parentQuestionId: state.currentQuestion.questionId,
+        followUpType: validation.normalizedFollowUpType,
+        focusConcept: null,
+        evaluationRubricId: state.currentQuestion.evaluationRubricId || null,
+        text: args.followUpText,
+        timeSnapshot: state.timeSnapshot,
+      });
 
       return {
         approved: true,
@@ -434,6 +472,7 @@ const createGeminiLiveService = ({ runtime, tokenClientFactory = defaultTokenCli
         currentQuestion: state.currentQuestion,
         nextQuestionCandidate: state.nextQuestionCandidate,
         now,
+        selectQuestionForStage: state.strategyTurn?.selectForStage,
       });
       const next = transition.nextActiveQuestion;
       session.activePrompt = {
@@ -456,6 +495,23 @@ const createGeminiLiveService = ({ runtime, tokenClientFactory = defaultTokenCli
         'liveVoice.completionPending': transition.sessionWillComplete,
       });
       if (!saved) return { approved: false, stale: true, guidance: 'The interview state changed. Call get_current_question.' };
+      const stratPlan = transition.stageTransitioned
+        ? state.strategyTurn?.stagePlans?.[transition.nextActiveStageId] || null
+        : state.strategyTurn?.plan || null;
+      await recordLiveStrategyEvent(saved, state, args.__callId, {
+        kind: 'ACTION',
+        action,
+        questionId: next?.questionId || null,
+        competencyId: getQuestionCompetencyId(next),
+        isFollowUp: false,
+        isNewCoreQuestion: transition.isNewCoreQuestion,
+        plan: transition.isNewCoreQuestion ? stratPlan : null,
+        nextPlan: state.strategyTurn?.plan || null,
+        stageChanged: transition.stageTransitioned,
+        stageId: transition.nextActiveStageId,
+        timeSnapshot: state.timeSnapshot,
+        sessionWillComplete: transition.sessionWillComplete,
+      });
 
       const events = [];
       if (transition.stageTransitioned) {
@@ -543,7 +599,24 @@ const createGeminiLiveService = ({ runtime, tokenClientFactory = defaultTokenCli
           incorrectConcepts: [],
           answerQuality: null, // non-authoritative: never feeds performance trend or scoring
         },
-      });
+        // Live insights count toward coverage but never change difficulty (no quality rating).
+        strategyEvent: state.strategyTurn?.enabled
+          ? {
+              kind: 'EVIDENCE',
+              key: `EVIDENCE:live:${args.__callId}`,
+              questionId: args.questionId,
+              competencyId: getQuestionCompetencyId(question),
+              intent: 'ANSWER',
+              answerUnderstanding: {
+                coveredConcepts: args.conceptsDiscussed || [],
+                missingConcepts: args.potentialMissingConcepts || [],
+                incorrectConcepts: [],
+                answerQuality: null,
+              },
+              source: 'LIVE_INSIGHT',
+            }
+          : null,
+      }, null, { strategyInit: state.strategyLoad?.recovered ? state.strategyLoad.state : null });
       return { recorded: true };
     },
   };

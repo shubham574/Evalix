@@ -307,4 +307,10 @@ module.exports = {
   CANDIDATE_MEMORY_RETRIEVAL_MAX_EPISODES: Number(process.env.CANDIDATE_MEMORY_RETRIEVAL_MAX_EPISODES) || 4,
   CANDIDATE_MEMORY_RETRIEVAL_MAX_PROCEDURES: Number(process.env.CANDIDATE_MEMORY_RETRIEVAL_MAX_PROCEDURES) || 3,
   CANDIDATE_MEMORY_RETRIEVAL_MAX_CHARS: Number(process.env.CANDIDATE_MEMORY_RETRIEVAL_MAX_CHARS) || 2400,
+
+  // ---- Interview Strategy Engine (docs/architecture/INTERVIEW_STRATEGY_ENGINE.md)
+  // Kill switch: false = previous behaviour (next unasked question in blueprint order).
+  INTERVIEW_STRATEGY_ENABLED: process.env.INTERVIEW_STRATEGY_ENABLED !== 'false',
+  // Optional JSON override of the ranking weights, e.g. {"importance":0.25,"order":0.1}.
+  INTERVIEW_STRATEGY_WEIGHTS: process.env.INTERVIEW_STRATEGY_WEIGHTS || '',
 };

@@ -472,6 +472,29 @@ describe('Gemini Live voice integration', () => {
       const unknown = await callTool(sessionId, 'i2', 'record_answer_insights', { questionId: 'q_db_1', summary: 'x' });
       assert.strictEqual(unknown.body.data.recorded, false);
     });
+
+    it('feeds the same Interview Strategy Engine as text: insights count once and never move difficulty; follow-ups are registered', async () => {
+      const ins = { questionId: 'q_node_1', summary: 'Explained microtask ordering.', conceptsDiscussed: ['microtasks'], potentialMissingConcepts: ['nextTick'] };
+      assert.strictEqual((await callTool(sessionId, 's1', 'record_answer_insights', ins)).body.data.recorded, true);
+      assert.strictEqual((await callTool(sessionId, 's1', 'record_answer_insights', ins)).status, 200); // replayed call id
+      const fu = await callTool(sessionId, 's2', 'request_follow_up', {
+        questionId: 'q_node_1',
+        followUpText: 'Where does process.nextTick fit relative to promise callbacks?',
+        followUpType: 'DEEP_DIVE',
+      });
+      assert.strictEqual(fu.body.data.approved, true, JSON.stringify(fu.body));
+
+      const session = await loadSession(sessionId);
+      const { strategy } = await SessionMemory.findOne({ sessionId: session._id }).lean();
+      assert.ok(strategy, 'strategy state exists for Live sessions');
+      const touched = strategy.objectives.filter((o) => o.answerCount > 0);
+      assert.strictEqual(touched.length, 1);
+      assert.strictEqual(touched[0].answerCount, 1, 'replayed tool call is not counted twice');
+      assert.deepStrictEqual(touched[0].qualityCounts, { UNRATED: 1 });
+      assert.deepStrictEqual(strategy.difficulty.window, [], 'Live insights never change difficulty');
+      assert.strictEqual(strategy.dynamicQuestions.length, 1);
+      assert.strictEqual(strategy.dynamicQuestions[0].parentQuestionId, 'q_node_1');
+    });
   });
 
   // ------------------------------------------------------------------ transcripts + exclusivity

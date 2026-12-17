@@ -1,5 +1,11 @@
 const env = require('../../../../config/env');
 const { neutraliseDelimiters, wrapUntrusted } = require('../../../common/ai/prompt-safety');
+const STRATEGY_RULES_LIVE = [
+  'INTERVIEW STRATEGY (from the server; follow it, never mention it to the candidate):',
+  '- currentObjective lists what is still open for the current competency and how to probe it. Target your follow-ups at stillOpen / incorrectSoFar concepts.',
+  '- followUpsAllowedHere is the follow-up budget for the current question; when it is 0, call advance_question.',
+  '- The next question always comes from advance_question; never pick or invent one yourself.',
+];
 const { CANDIDATE_HISTORY_RULES, formatCandidateHistory } = require('../../../candidate-memory/retrieval/history-format');
 
 const LIVE_PROMPT_VERSION = 'module5.gemini-live.v1';
@@ -216,6 +222,12 @@ const buildLiveSystemInstruction = (context) => {
       const history = formatCandidateHistory(memory.candidateHistory);
       if (!history) return [];
       return ['', ...CANDIDATE_HISTORY_RULES, wrapUntrusted('UNTRUSTED_CANDIDATE_HISTORY', JSON.stringify(history), { maxChars: 3000 })];
+    })(),
+    ...(() => {
+      // Interview Strategy Engine brief at token time (server-side only). Tool results carry
+      // the up-to-date next question; this tells Shristi what is still unknown and why.
+      if (!memory.strategyBrief) return [];
+      return ['', ...STRATEGY_RULES_LIVE, wrapUntrusted('STRATEGY_BRIEF', JSON.stringify(memory.strategyBrief), { maxChars: 2000 })];
     })(),
   ];
   return lines.join('\n');

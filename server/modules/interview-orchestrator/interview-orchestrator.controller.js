@@ -413,3 +413,13 @@ exports.continuePracticeQuestion = asyncHandler(async (req, res) => {
     },
   });
 });
+
+// Interview strategy progress for the session owner: competencies and their coverage status
+// only (no scores, weights, rubric content or internal reasoning).
+exports.getStrategy = asyncHandler(async (req, res) => {
+  const { session, strategy } = await activeRuntimeService.getStrategy({
+    sessionId: req.params.sessionId,
+    userId: req.auth.userId,
+  });
+  res.status(200).json({ success: true, data: { sessionId: session.sessionId, strategy } });
+});
