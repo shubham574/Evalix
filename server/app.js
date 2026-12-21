@@ -39,30 +39,9 @@ if (process.env.LOAD_TEST !== 'true' && process.env.NODE_ENV !== 'test') {
 // in" while signed in), so allow a modest skew. Tokens still expire after their ~60s lifetime.
 app.use(clerkMiddleware({ clockSkewInMs: Number(process.env.CLERK_CLOCK_SKEW_MS) || 30000 }));
 
-// Existing Routes
-const jobAnalysisRoutes = require('./routes/jobAnalysis.routes');
-const mcqRoutes = require('./routes/mcq.routes');
-const assessmentRoutes = require('./routes/assessment.routes');
-const interviewRoutes = require('./routes/interview.routes');
-const mockInterviewRoutes = require('./routes/mockInterview.routes');
-const resumeRoutes = require('./routes/resume.routes');
-const dashboardRoutes = require('./routes/dashboard.routes');
-const historyRoutes = require('./routes/history.routes');
-const studyRoutes = require('./routes/study.routes');
-const transcriptionRoutes = require('./routes/transcription.routes');
-const liveInterviewRoutes = require('./routes/liveInterview.routes');
-
-app.use('/api/job-analysis', jobAnalysisRoutes);
-app.use('/api/mcqs', mcqRoutes);
-app.use('/api/assessments', assessmentRoutes);
-app.use('/api/interview', interviewRoutes);
-app.use('/api/mock-interview', mockInterviewRoutes);
-app.use('/api/resume', resumeRoutes);
-app.use('/api/dashboard', dashboardRoutes);
-app.use('/api/history', historyRoutes);
-app.use('/api/study', studyRoutes);
-app.use('/api/transcribe', transcriptionRoutes);
-app.use('/api/live-interview', liveInterviewRoutes);
+// Resume roast + rebuild, and speech-to-text / text-to-speech for the standard voice interview.
+app.use('/api/resume', require('./routes/resume.routes'));
+app.use('/api/transcribe', require('./routes/transcription.routes'));
 
 // Module 1 & 2 (v1): Candidate Intake, Documents & Document Intelligence Routes
 const candidateRoutes = require('./modules/candidate/candidate.routes');

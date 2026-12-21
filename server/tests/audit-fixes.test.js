@@ -167,36 +167,6 @@ test('P-7: reconciliation skips abandoned intakes and intakes that already have 
   assert.ok(!attempted.includes(String(abandoned._id)), 'abandoned intake is skipped');
 });
 
-/* ------------------------------------------------------------------ D-2 */
-
-test('D-2: history is paginated on the server across collections, newest first', async () => {
-  const JobAnalysis = require('../models/JobAnalysis');
-  const MCQ = require('../models/MCQ');
-  const userId = 'audit_history';
-  const t0 = Date.now();
-  const docs = (n, offset) => Array.from({ length: n }, (_, i) => ({ userId, createdAt: new Date(t0 - (offset + i * 2) * 1000) }));
-  await JobAnalysis.collection.insertMany(docs(5, 0)); // t0, t0-2s, ...
-  await MCQ.collection.insertMany(docs(5, 1)); // t0-1s, t0-3s, ...
-  await JobAnalysis.collection.insertOne({ userId: 'someone_else', createdAt: new Date(t0 + 1000) });
-
-  const p1 = await request(app).get('/api/history?page=1&limit=4').set(H(userId));
-  const p2 = await request(app).get('/api/history?page=2&limit=4').set(H(userId));
-  const p3 = await request(app).get('/api/history?page=3&limit=4').set(H(userId));
-  assert.equal(p1.status, 200);
-  assert.equal(p1.body.pagination.total, 10);
-  assert.equal(p1.body.pagination.pages, 3);
-  const all = [...p1.body.data, ...p2.body.data, ...p3.body.data];
-  assert.equal(all.length, 10);
-  assert.deepEqual(all.map((d) => d.historyType), ['analysis', 'mcq', 'analysis', 'mcq', 'analysis', 'mcq', 'analysis', 'mcq', 'analysis', 'mcq']);
-  for (let i = 1; i < all.length; i += 1) assert.ok(new Date(all[i - 1].createdAt) >= new Date(all[i].createdAt));
-
-  const huge = await request(app).get('/api/history?limit=100000&page=-5').set(H(userId));
-  assert.equal(huge.status, 200);
-  assert.equal(huge.body.pagination.page, 1);
-  const bad = await request(app).get('/api/history?type=nope').set(H(userId));
-  assert.equal(bad.status, 400);
-});
-
 /* ------------------------------------------------------------------ S-7 */
 
 test('S-7: unexpected 500s return a generic message; intentional errors keep theirs', () => {

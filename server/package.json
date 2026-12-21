@@ -30,7 +30,6 @@
     "migrate:module7": "node database/migrations/007_module7_decision_intelligence_indexes.js",
     "migrate:interview-types": "node database/migrations/008_canonical_interview_types.js",
     "migrate:candidate-memory": "node database/migrations/009_candidate_memory_indexes.js",
-    "migrate:legacy-history": "node database/migrations/010_legacy_history_indexes.js",
     "pm2:start": "pm2 start ecosystem.config.js",
     "pm2:loadtest": "pm2 start ecosystem.config.js --env loadtest",
     "pm2:stop": "pm2 stop ecosystem.config.js",
@@ -52,7 +51,6 @@
   },
   "dependencies": {
     "@clerk/express": "^2.1.30",
-    "@deepgram/sdk": "^5.5.0",
     "@google/genai": "^3.7.0",
     "@langchain/core": "^1.5.1",
     "@langchain/google-genai": "^2.3.7",
@@ -61,7 +59,6 @@
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
     "express-rate-limit": "^8.5.2",
-    "express-validator": "^7.3.2",
     "helmet": "^8.2.0",
     "jszip": "^3.10.2",
     "mongoose": "^9.7.1",

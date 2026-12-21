@@ -39,7 +39,7 @@ const GLASS_ICON = cn(
  * Springs up on load. `links` = [{ label, onClick | to }] for the menu sheet; `help` = string or node;
  * `helpAction` = { label, onClick } shown under the help text (e.g. jump to the FAQ).
  */
-const Dock = ({ links = [], help, helpAction, startLabel = 'Start', signedInStartLabel, signedInTo = '/live-interview', onSignedInStart, className }) => {
+const Dock = ({ links = [], help, helpAction, startLabel = 'Start', signedInStartLabel, signedInTo = '/interview', onSignedInStart, className }) => {
   const [ready, setReady] = useState(false);
   const [open, setOpen] = useState(null); // 'menu' | 'help' | null
   const panelRef = useRef(null);

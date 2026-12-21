@@ -3,7 +3,6 @@ import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-d
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'react-hot-toast';
 // Components
-import Layout from './components/layout/Layout';
 import ProtectedRoute from './components/common/ProtectedRoute';
 import ErrorBoundary from './components/common/ErrorBoundary';
 import Loader from './components/ui/Loader';
@@ -14,26 +13,13 @@ import { isMotionOff } from './components/studio/Gamify';
 const MOTION_OFF = typeof window !== 'undefined' && isMotionOff();
 if (MOTION_OFF) document.documentElement.classList.add('motion-off');
 
-// Pages
+// Pages: the landing page, sign-in, the dashboard and the two features (resume roast, live interview).
 const Landing = React.lazy(() => import('./pages/Landing'));
 const Login = React.lazy(() => import('./pages/Login'));
 const Register = React.lazy(() => import('./pages/Register'));
 const Dashboard = React.lazy(() => import('./pages/Dashboard'));
-const JobAnalysis = React.lazy(() => import('./pages/JobAnalysis'));
-const MCQGenerator = React.lazy(() => import('./pages/MCQGenerator'));
-const AssessmentTest = React.lazy(() => import('./pages/AssessmentTest'));
-const InterviewQuestions = React.lazy(() => import('./pages/InterviewQuestions'));
-const MockInterview = React.lazy(() => import('./pages/MockInterview'));
-const ResumeAnalyzer = React.lazy(() => import('./pages/ResumeAnalyzer'));
-const History = React.lazy(() => import('./pages/History'));
-const Profile = React.lazy(() => import('./pages/Profile'));
-const LiveInterview = React.lazy(() => import('./pages/LiveInterview'));
 const Roast = React.lazy(() => import('./pages/Roast'));
 const InterviewSetup = React.lazy(() => import('./pages/InterviewSetup'));
-const ReactMockInterview = React.lazy(() => import('./pages/ReactMockInterview'));
-const ResumeQuestions = React.lazy(() => import('./pages/ResumeQuestions'));
-const SystemDesignMockInterview = React.lazy(() => import('./pages/SystemDesignMockInterview'));
-const FreshersMockInterview = React.lazy(() => import('./pages/FreshersMockInterview'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -72,17 +58,18 @@ function App() {
           />
           <React.Suspense fallback={<Loader fullScreen text="Loading Evalix Arena..." />}>
             <Routes>
-              {/* Public Marketing & SEO Landing Routes */}
               <Route path="/" element={<Landing />} />
-              <Route path="/mock-interview-for-react-developers" element={<ReactMockInterview />} />
-              <Route path="/resume-based-interview-questions" element={<ResumeQuestions />} />
-              <Route path="/system-design-mock-interview" element={<SystemDesignMockInterview />} />
-              <Route path="/mock-interview-for-freshers" element={<FreshersMockInterview />} />
               <Route path="/login/*" element={<Login />} />
               <Route path="/register/*" element={<Register />} />
 
-              {/* Start flow: the landing page's Start sheet leads to these full-screen ocean pages (no sidebar) */}
-              <Route path="/start" element={<Navigate to="/?start=1" replace />} />
+              <Route
+                path="/dashboard"
+                element={
+                  <ProtectedRoute>
+                    <Dashboard />
+                  </ProtectedRoute>
+                }
+              />
               <Route
                 path="/roast"
                 element={
@@ -100,25 +87,11 @@ function App() {
                 }
               />
 
-              {/* Protected Routes inside Layout */}
-              <Route
-                element={
-                  <ProtectedRoute>
-                    <Layout />
-                  </ProtectedRoute>
-                }
-              >
-                <Route path="/dashboard" element={<Dashboard />} />
-                <Route path="/job-analysis" element={<JobAnalysis />} />
-                <Route path="/mcq-generator" element={<MCQGenerator />} />
-                <Route path="/assessment/:id" element={<AssessmentTest />} />
-                <Route path="/interview-questions" element={<InterviewQuestions />} />
-                <Route path="/mock-interview" element={<MockInterview />} />
-                <Route path="/live-interview" element={<LiveInterview />} />
-                <Route path="/resume-analyzer" element={<ResumeAnalyzer />} />
-                <Route path="/history" element={<History />} />
-                <Route path="/profile/*" element={<Profile />} />
-              </Route>
+              {/* Old links keep working */}
+              <Route path="/start" element={<Navigate to="/?start=1" replace />} />
+              <Route path="/live-interview" element={<Navigate to="/interview" replace />} />
+              <Route path="/resume-analyzer" element={<Navigate to="/roast" replace />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </React.Suspense>
         </Router>
