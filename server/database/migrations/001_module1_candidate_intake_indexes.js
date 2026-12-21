@@ -25,7 +25,7 @@ const MODULE_1_MODELS = [
 async function syncModule1Indexes() {
   for (const Model of MODULE_1_MODELS) {
     await Model.createCollection().catch(() => {});
-    await Model.syncIndexes();
+    await Model.createIndexes();
   }
 }
 

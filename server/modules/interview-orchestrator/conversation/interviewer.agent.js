@@ -2,6 +2,7 @@ const { createLlmProvider } = require('../../common/llm/provider-factory');
 const { parseTurnPlan, turnPlanToDecision } = require('./conversation.schema');
 const { formatMemoryForPrompt } = require('../memory/memory.service');
 const { CANDIDATE_HISTORY_RULES, formatCandidateHistory } = require('../../candidate-memory/retrieval/history-format');
+const { STRATEGY_RULES } = require('../../interview-strategy/strategy.service');
 const { getRelevantContextForQuestion } = require('../context/candidate-context-builder');
 const { getQuestionCompetencyId } = require('../runtime/question-manager');
 const { neutraliseDelimiters, wrapUntrusted } = require('../../common/ai/prompt-safety');
@@ -9,7 +10,7 @@ const env = require('../../../config/env');
 const { hedgedCall } = require('../../common/llm/hedged-call');
 
 /**
- * Shristi — semantic interviewer turn planner (module5.interviewer.v4).
+ * Shristi — semantic interviewer turn planner (module5.interviewer.v5).
  *
  * ONE structured LLM call per conversational turn that simultaneously:
  *  - understands the candidate's answer semantically (covered / missing / incorrect concepts),
@@ -20,7 +21,7 @@ const { hedgedCall } = require('../../common/llm/hedged-call');
  * The LLM never mutates state. The adaptive engine validates every proposal.
  */
 
-const PROMPT_VERSION = 'module5.interviewer.v4';
+const PROMPT_VERSION = 'module5.interviewer.v5';
 
 const ACTION_GUIDE = {
   ASK_FOLLOW_UP:
@@ -79,7 +80,8 @@ const buildSystemInstruction = () =>
     '    "reason": "short internal reason",',
     '    "targetQuestionId": "<NEXT_QUESTION id when moving on, else null>",',
     '    "referencedClaimIds": ["memory claim ids you referred to"],',
-    '    "difficultyAdjustment": "EASIER" | "SAME" | "HARDER"',
+    '    "difficultyAdjustment": "EASIER" | "SAME" | "HARDER",',
+    '    "focusConcept": "<for ASK_FOLLOW_UP: the concept your follow-up probes, else null>"',
     '  },',
     '  "spokenResponse": "what Shristi says next",',
     '  "memoryUpdates": {',
@@ -166,6 +168,7 @@ const buildUserPrompt = ({
   allowedActions,
   candidateContext = null,
   commandHint = null,
+  strategyBrief = null,
 }) => {
   const currentCompetencyId = getQuestionCompetencyId(currentQuestion);
   const memoryPayload = formatMemoryForPrompt(memory, {
@@ -241,6 +244,11 @@ const buildUserPrompt = ({
     sections.push('', ...CANDIDATE_HISTORY_RULES, neutraliseDelimiters(JSON.stringify(history)));
   }
 
+  // Interview Strategy Engine brief (deterministic; names and statuses only, no scores).
+  if (strategyBrief) {
+    sections.push('', ...STRATEGY_RULES, neutraliseDelimiters(JSON.stringify(strategyBrief)));
+  }
+
   if (commandHint) {
     sections.push('', `NOTE: The candidate's short reply looks like "${commandHint}". Interpret it in the context of the last interviewer utterance.`);
   }
@@ -281,6 +289,7 @@ const createInterviewerAgent = ({ llmProvider = null } = {}) => {
     requestId,
     candidateContext = null,
     commandHint = null,
+    strategyBrief = null,
     signal = undefined,
   }) => {
     const systemInstruction = buildSystemInstruction();
@@ -298,6 +307,7 @@ const createInterviewerAgent = ({ llmProvider = null } = {}) => {
       allowedActions,
       candidateContext,
       commandHint,
+      strategyBrief,
     });
 
     const startedAt = Date.now();

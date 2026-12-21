@@ -1,7 +1,8 @@
 const { GoogleGenAI } = require('@google/genai');
 const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/ApiError');
-const { GEMINI_API_KEY, LIVE_INTERVIEW_GEMINI_API_KEY } = require('../config/env');
+const env = require('../config/env');
+const { GEMINI_API_KEY, LIVE_INTERVIEW_GEMINI_API_KEY } = env;
 const {
   resolveElevenLabsKey,
   textToSpeech: elevenLabsTextToSpeech,
@@ -237,11 +238,17 @@ exports.transcribeAudio = asyncHandler(async (req, res, next) => {
     let lastError = null;
     let transcript = '';
 
+    // Audit V-7: each fallback attempt has its own timeout and all attempts share one budget,
+    // so a hung model can no longer hold the request open indefinitely.
+    const sttDeadline = Date.now() + env.GEMINI_SPEECH_TOTAL_BUDGET_MS;
     for (const model of modelsToTry) {
+      const remaining = sttDeadline - Date.now();
+      if (remaining <= 0) break;
       try {
         const response = await ai.models.generateContent({
           model,
           contents,
+          config: { abortSignal: AbortSignal.timeout(Math.min(env.GEMINI_SPEECH_CALL_TIMEOUT_MS, remaining)) },
         });
 
         transcript = (
@@ -271,7 +278,7 @@ exports.transcribeAudio = asyncHandler(async (req, res, next) => {
     if (lastError && !transcript) {
       const lastMsg = lastError?.message || String(lastError);
       console.error('All Gemini STT attempts failed:', lastMsg);
-      return next(new ApiError(502, `Failed to transcribe audio: ${lastMsg}`));
+      return next(new ApiError(502, 'Failed to transcribe audio. Please try again.'));
     }
 
     res.status(200).json({ success: true, transcript: sanitizeTranscript(transcript) });
@@ -340,12 +347,16 @@ exports.generateSpeech = asyncHandler(async (req, res, next) => {
       });
     }
 
+    const ttsDeadline = Date.now() + env.GEMINI_SPEECH_TOTAL_BUDGET_MS; // audit V-7
     for (const model of ttsModels) {
+      const remaining = ttsDeadline - Date.now();
+      if (remaining <= 0) break;
       try {
         const response = await ai.models.generateContent({
           model,
           contents: cleanText,
           config: {
+            abortSignal: AbortSignal.timeout(Math.min(env.GEMINI_SPEECH_CALL_TIMEOUT_MS, remaining)),
             responseModalities: ['AUDIO'],
             speechConfig: {
               voiceConfig: {

@@ -1,4 +1,6 @@
 const os = require('os');
+const { withLeaseSignal } = require('../../common/jobs/lease-abort');
+const { createMemoryExtractor } = require('../extraction/memory-extractor');
 const env = require('../../../config/env');
 const lease = require('../../common/jobs/lease');
 const { LeasePollingWorker } = require('../../common/jobs/polling-worker');
@@ -108,7 +110,8 @@ class MemoryConsolidationWorker extends LeasePollingWorker {
       enabled,
       wakeQueue: JOB_QUEUES.CANDIDATE_MEMORY,
       claim: (args) => claimNextJob(args),
-      process: (job) => runJob(job, { extractor: this.extractor }),
+      process: (job, { signal } = {}) =>
+        runJob(job, { extractor: this.extractor || (signal ? createMemoryExtractor({ llmProvider: withLeaseSignal(null, signal) }) : null) }),
       renew: (job, ms) => lease.renewLease(MemoryConsolidationJob, job, ms),
       recoverIntervalMs: 60000,
       recover: async () => {

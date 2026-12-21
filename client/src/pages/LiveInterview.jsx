@@ -11,6 +11,7 @@ import {
 import { useAuth, useUser } from '@clerk/clerk-react';
 import toast from 'react-hot-toast';
 import GeminiLiveArena from '../components/interview/live/GeminiLiveArena';
+import ImmersiveVoiceStage, { ImmersiveShell } from '../components/interview/live/ImmersiveVoiceStage';
 import LottieComponent from 'lottie-react';
 const Lottie = LottieComponent.default || LottieComponent;
 import interviewLoader from '../assets/interviewLoader.json';
@@ -447,9 +448,79 @@ const useShristi = ({ getToken }) => {
   return { speak, stopSpeaking, isSpeaking, isMuted, toggleMute };
 };
 
+// End-of-speech detection: once the candidate has spoken, this much continuous silence ends the
+// turn (they can still tap to finish sooner). Long enough for a normal thinking pause.
+const END_OF_SPEECH_SILENCE_MS = 2200;
+const MIN_SPEECH_MS = 250;
+// Nothing heard at all for this long: tell the candidate instead of silently waiting.
+const NO_SPEECH_HINT_MS = 10000;
+
+/**
+ * Watches a mic stream's level with an adaptive noise floor. Calls onEndOfSpeech after speech
+ * followed by END_OF_SPEECH_SILENCE_MS of silence, and onNoSpeech if nothing is ever heard.
+ */
+const createSpeechEndDetector = (stream, { onEndOfSpeech, onNoSpeech }) => {
+  const AudioCtx = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
+  if (!AudioCtx) return () => {};
+  const ctx = new AudioCtx();
+  if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+  const source = ctx.createMediaStreamSource(stream);
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 1024;
+  source.connect(analyser);
+  const buf = new Float32Array(analyser.fftSize);
+  const startedAt = performance.now();
+  let noiseFloor = 0.01;
+  let speechMs = 0;
+  let spoke = false;
+  let silentSince = null;
+  let hinted = false;
+  let last = startedAt;
+  const id = setInterval(() => {
+    const now = performance.now();
+    const dt = now - last;
+    last = now;
+    analyser.getFloatTimeDomainData(buf);
+    let sum = 0;
+    for (let i = 0; i < buf.length; i += 1) sum += buf[i] * buf[i];
+    const rms = Math.sqrt(sum / buf.length);
+    const speechThreshold = Math.max(0.015, noiseFloor * 3);
+    if (rms > speechThreshold) {
+      speechMs += dt;
+      if (speechMs >= MIN_SPEECH_MS) spoke = true;
+      silentSince = null;
+    } else {
+      // Track the room's noise floor slowly while nobody is speaking.
+      noiseFloor = noiseFloor * 0.95 + Math.min(rms, 0.05) * 0.05;
+      speechMs = Math.max(0, speechMs - dt);
+      if (spoke) {
+        if (silentSince == null) silentSince = now;
+        else if (now - silentSince >= END_OF_SPEECH_SILENCE_MS) {
+          cleanup();
+          onEndOfSpeech?.();
+        }
+      } else if (!hinted && now - startedAt > NO_SPEECH_HINT_MS) {
+        hinted = true;
+        onNoSpeech?.();
+      }
+    }
+  }, 100);
+  function cleanup() {
+    clearInterval(id);
+    try {
+      source.disconnect();
+    } catch {
+      /* already disconnected */
+    }
+    if (ctx.state !== 'closed') ctx.close().catch(() => {});
+  }
+  return cleanup;
+};
+
 // ─── Voice Recorder Hook (ElevenLabs Scribe + Gemini + Browser Web Speech Fallback) ─
 const useVoiceRecorder = ({ onTranscriptComplete, getToken }) => {
   const mediaRecorderRef = useRef(null);
+  const speechDetectorRef = useRef(null);
   const recognitionRef = useRef(null);
   const browserTranscriptRef = useRef('');
   const chunksRef = useRef([]);
@@ -457,6 +528,7 @@ const useVoiceRecorder = ({ onTranscriptComplete, getToken }) => {
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [error, setError] = useState(null);
+  const [noSpeechHint, setNoSpeechHint] = useState(false);
 
   const onTranscriptRef = useRef(onTranscriptComplete);
   useEffect(() => {
@@ -539,6 +611,9 @@ const useVoiceRecorder = ({ onTranscriptComplete, getToken }) => {
       };
 
       recorder.onstop = async () => {
+        speechDetectorRef.current?.();
+        speechDetectorRef.current = null;
+        setNoSpeechHint(false);
         stopBrowserRecognition();
         streamRef.current?.getTracks().forEach((t) => t.stop());
         const fallbackText = (browserTranscriptRef.current || '').trim();
@@ -595,6 +670,23 @@ const useVoiceRecorder = ({ onTranscriptComplete, getToken }) => {
       // Collect audio slices in 250ms chunks
       recorder.start(250);
       setIsRecording(true);
+      setNoSpeechHint(false);
+      // Hands-free: end the turn automatically when the candidate stops talking.
+      speechDetectorRef.current?.();
+      speechDetectorRef.current = createSpeechEndDetector(stream, {
+        onEndOfSpeech: () => {
+          stopBrowserRecognition();
+          if (recorder.state !== 'inactive') {
+            try {
+              recorder.stop();
+            } catch {
+              /* already stopped */
+            }
+          }
+          setIsRecording(false);
+        },
+        onNoSpeech: () => setNoSpeechHint(true),
+      });
     } catch (err) {
       if (err.name === 'NotAllowedError') setError('Microphone access denied. Please allow microphone permissions.');
       else setError(`Could not start recording: ${err.message}`);
@@ -615,6 +707,7 @@ const useVoiceRecorder = ({ onTranscriptComplete, getToken }) => {
 
   useEffect(() => {
     return () => {
+      speechDetectorRef.current?.();
       stopBrowserRecognition();
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         try { mediaRecorderRef.current.stop(); } catch { /* recorder already stopped */ }
@@ -627,7 +720,7 @@ const useVoiceRecorder = ({ onTranscriptComplete, getToken }) => {
     if (isRecording) stopRecording(); else startRecording();
   }, [isRecording, startRecording, stopRecording]);
 
-  return { isRecording, isTranscribing, error, toggleRecording, startRecording, stopRecording };
+  return { isRecording, isTranscribing, error, noSpeechHint, toggleRecording, startRecording, stopRecording };
 };
 
 // Backwards-compatibility alias
@@ -725,7 +818,13 @@ const FieldLabel = ({ n, htmlFor, children }) => (
 // ─── Main Component ────────────────────────────────────────────────────────────
 const SCREEN = { SETUP: 'setup', LOADING: 'loading', INTERVIEW: 'interview', RESULTS: 'results' };
 
-const LiveInterview = () => {
+/**
+ * `embedded`: rendered inside another page, which supplies its own title and metadata.
+ * `immersive`: the interview takes over the whole page and is voice-only (no transcript, no
+ * typing). With `prefill` (resumeFile, userName, jobRole, jobDescription, difficulty, ...) the
+ * setup form is skipped and the interview starts on mount; `onExit` leaves the room.
+ */
+const LiveInterview = ({ embedded = false, immersive = false, prefill = null, onExit = null }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const { getToken } = useAuth();
@@ -734,21 +833,22 @@ const LiveInterview = () => {
   const chatEndRef = useRef(null);
 
   // ── Setup form state
-  const [userName, setUserName] = useState(user?.firstName || '');
-  const [jobRole, setJobRole] = useState(location.state?.jobRole || '');
-  const [jobDescription, setJobDescription] = useState(location.state?.skills || '');
+  const [userName, setUserName] = useState(prefill?.userName || user?.firstName || '');
+  const [jobRole, setJobRole] = useState(prefill?.jobRole || location.state?.jobRole || '');
+  const [jobDescription, setJobDescription] = useState(prefill?.jobDescription || location.state?.skills || '');
   const [totalQuestions, setTotalQuestions] = useState(5);
-  const [difficulty, setDifficulty] = useState('medium');
-  const [interviewType, setInterviewType] = useState(DEFAULT_INTERVIEW_TYPE);
-  const [voiceEngine, setVoiceEngine] = useState('LEGACY'); // 'LEGACY' | 'GEMINI_LIVE' (beta, server-gated)
+  const [difficulty, setDifficulty] = useState(prefill?.difficulty || 'medium');
+  const [interviewType, setInterviewType] = useState(prefill?.interviewType || DEFAULT_INTERVIEW_TYPE);
+  const [voiceEngine, setVoiceEngine] = useState(prefill?.voiceEngine || 'LEGACY'); // 'LEGACY' | 'GEMINI_LIVE' (beta, server-gated)
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [micStatus, setMicStatus] = useState('untested'); // 'untested' | 'testing' | 'ready' | 'denied'
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
   // ── Modules 1–8 Pipeline & Practice State
-  const [resumeFile, setResumeFile] = useState(null);
+  const [resumeFile, setResumeFile] = useState(prefill?.resumeFile || null);
+  const [startError, setStartError] = useState('');
   const [jdFile, setJdFile] = useState(null);
-  const [practiceMode, setPracticeMode] = useState('REALISTIC_MOCK');
+  const [practiceMode, setPracticeMode] = useState(prefill?.practiceMode || 'REALISTIC_MOCK');
   const [focusCompetency, setFocusCompetency] = useState('');
   const [pipelineStatus, setPipelineStatus] = useState('');
   const [recentIntakes, setRecentIntakes] = useState([]);
@@ -802,7 +902,7 @@ const LiveInterview = () => {
   };
 
   // ── Session state
-  const [screen, setScreen] = useState(SCREEN.SETUP);
+  const [screen, setScreen] = useState(immersive && prefill ? SCREEN.LOADING : SCREEN.SETUP);
   const [session, setSession] = useState(null);
   const [currentQIndex, setCurrentQIndex] = useState(0);
   const [attempt, setAttempt] = useState(1);
@@ -862,6 +962,9 @@ const LiveInterview = () => {
   const isMutedLiveRef = useRef(isMuted);
   const isTextModeLiveRef = useRef(isTextMode);
   const smallTalkStartedRef = useRef(false);
+  // Opening warm-up (standard voice): 'AWAITING' while Shristi waits for the reply to her
+  // "how are you?", then 'DONE'. The reply is small talk and never submitted as an answer.
+  const warmUpRef = useRef('DONE');
   const introTimeoutRef = useRef(null);
   const introFinishedRef = useRef(false);
 
@@ -875,7 +978,7 @@ const LiveInterview = () => {
 
   // ── Voice recording
   const handleTranscriptCompleteRef = useRef(null);
-  const { isRecording, isTranscribing, error: recorderError, toggleRecording, startRecording } = useVoiceRecorder({
+  const { isRecording, isTranscribing, error: recorderError, noSpeechHint, toggleRecording, startRecording } = useVoiceRecorder({
     onTranscriptComplete: (t) => handleTranscriptCompleteRef.current?.(t),
     getToken,
   });
@@ -974,6 +1077,31 @@ const LiveInterview = () => {
     }
   };
 
+  // Candidate replied to the warm-up: Shristi reacts, then asks the first question.
+  const handleWarmUpReply = async (replyText) => {
+    if (!session?.sessionId) return;
+    warmUpRef.current = 'DONE';
+    stopSpeaking();
+    setIsThinking(true);
+    setTypedAnswer('');
+    let text;
+    try {
+      const res = await evalixV1.warmUp(session.sessionId, String(replyText || '').trim());
+      text = res?.spokenText;
+    } catch {
+      text = null;
+    }
+    setIsThinking(false);
+    setIsSmallTalkPhase(false);
+    setIsIntroPhase(false);
+    deliverShristiMessage(
+      text || `Thanks for sharing. Let's get started. ${session.openingPromptText || session.activePrompt?.text || ''}`.trim(),
+      { messageId: `warmup-${session.sessionId}` }
+    );
+  };
+
+  const answerOrWarmUp = (text) => (warmUpRef.current === 'AWAITING' ? handleWarmUpReply(text) : handleSubmitAnswer(text));
+
   useEffect(() => {
     handleTranscriptCompleteRef.current = async (t) => {
       if (isTextMode) {
@@ -982,7 +1110,7 @@ const LiveInterview = () => {
       } else {
         setTypedAnswer(t);
         setChatHistory(prev => [...prev, { id: Date.now().toString(), sender: 'user', text: t }]);
-        await handleSubmitAnswer(t);
+        await answerOrWarmUp(t);
       }
     };
   });
@@ -1089,9 +1217,28 @@ const LiveInterview = () => {
     if (screen === SCREEN.INTERVIEW && session && session.voiceMode !== 'GEMINI_LIVE' && !smallTalkStartedRef.current) {
       smallTalkStartedRef.current = true;
       introFinishedRef.current = true;
-      setIsSmallTalkPhase(false);
       setIsIntroPhase(false);
 
+      // A fresh realistic/focused interview opens like a real one: Shristi introduces herself,
+      // sets expectations and asks a warm-up question before the first interview question.
+      const fresh = session.practiceMode !== 'GUIDED_PRACTICE' && !(Number(session.currentQuestionIndex) > 0);
+      if (fresh) {
+        warmUpRef.current = 'AWAITING';
+        setIsSmallTalkPhase(true);
+        const firstName = String(userName || '').trim().split(/\s+/)[0];
+        const role = session.targetRole || jobRole || 'software';
+        const count = Number(session.totalQuestions || blueprint?.questionCount) || 0;
+        const scope = count > 1 ? `about ${count} questions` : 'a few questions';
+        deliverShristiMessage(
+          `Hi${firstName ? ` ${firstName}` : ''}, I'm Shristi, and I'll be your interviewer for this ${role} practice interview. ` +
+            `We'll go through ${scope} on your background and projects. Take your time with each answer, and feel free to ask me to repeat or clarify anything. ` +
+            'Before we begin, how are you doing today?',
+          { messageId: `intro-${session.sessionId || 'v1'}` }
+        );
+        return;
+      }
+
+      setIsSmallTalkPhase(false);
       const openingText =
         session.openingPromptText ||
         session.activePrompt?.text ||
@@ -1101,7 +1248,7 @@ const LiveInterview = () => {
         messageId: `opening-${session.sessionId || 'v1'}`,
       });
     }
-  }, [screen, session, userName, jobRole, deliverShristiMessage]);
+  }, [screen, session, userName, jobRole, blueprint, deliverShristiMessage]);
 
   // Cleanup speech and pending timeouts on unmount
   useEffect(() => {
@@ -1123,7 +1270,7 @@ const LiveInterview = () => {
     const ans = typedAnswer.trim();
     setTypedAnswer('');
     setChatHistory(prev => [...prev, { id: Date.now().toString(), sender: 'user', text: ans }]);
-    await handleSubmitAnswer(ans);
+    await answerOrWarmUp(ans);
   };
 
   const ensureV1Profile = async (seniorityLevel, totalExperienceMonths) => {
@@ -1167,12 +1314,17 @@ const LiveInterview = () => {
     let voiceMode = 'LEGACY';
     let liveDisclosure = null;
     if (voiceEngine === 'GEMINI_LIVE') {
-      const voiceConfig = await evalixV1.getVoiceConfig(created.sessionId).catch(() => null);
+      const voiceConfig = await evalixV1.getVoiceConfig(created.sessionId).catch((err) => {
+        console.warn('[live] voice-config request failed:', err?.message || err);
+        return null;
+      });
       if (voiceConfig?.liveAvailable) {
         voiceMode = 'GEMINI_LIVE';
         liveDisclosure = voiceConfig.disclosure;
       } else {
-        toast('Live voice is not available for this session; using standard voice.');
+        const reason = voiceConfig?.unavailableReason || 'VOICE_CONFIG_UNREACHABLE';
+        console.warn(`[live] Gemini Live unavailable: ${reason}`);
+        toast(`Live voice is not available for this session (${reason}); using standard voice.`);
       }
     }
     const started = await evalixV1.startSession(created.sessionId, true, voiceMode);
@@ -1205,7 +1357,8 @@ const LiveInterview = () => {
 
   // ─── Start interview (Modules 1–4 Pipeline -> Module 5/8 Session)
   const handleStart = async (e) => {
-    e.preventDefault();
+    e?.preventDefault?.();
+    setStartError('');
     if (!userName || !jobRole) {
       toast.error('Please enter your name and target role.');
       return;
@@ -1224,7 +1377,11 @@ const LiveInterview = () => {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       stream.getTracks().forEach(track => track.stop());
     } catch (err) {
-      toast.error('Microphone permission recommended for voice mode. You can also type answers.');
+      toast.error(
+        immersive
+          ? 'Allow microphone access to answer out loud: use the mic icon in the address bar.'
+          : 'Microphone permission recommended for voice mode. You can also type answers.'
+      );
     }
 
     if (containerRef.current && !document.fullscreenElement) {
@@ -1257,10 +1414,11 @@ const LiveInterview = () => {
       const intakeId = intake.intakeId || intake._id || intake.id;
 
       setPipelineStatus('Module 1: Uploading Resume & Job Description...');
-      await evalixV1.uploadResume(intakeId, resumeFile);
-      if (jdFile) {
-        await evalixV1.uploadJobDescription(intakeId, jdFile);
-      }
+      // Independent uploads: run them together (the server no longer serialises them).
+      await Promise.all([
+        evalixV1.uploadResume(intakeId, resumeFile),
+        jdFile ? evalixV1.uploadJobDescription(intakeId, jdFile) : null,
+      ]);
       await evalixV1.submitIntake(intakeId);
 
       setPipelineStatus('Module 2: Extracting structured Resume & JD intelligence...');
@@ -1300,9 +1458,9 @@ const LiveInterview = () => {
       await evalixV1.completeCandidateReview(intakeId);
 
       setPipelineStatus('Module 4: Generating & locking interview blueprint...');
-      await evalixV1.generateBlueprint(intakeId, {
-        targetQuestionCount: Number(totalQuestions) || 5,
-      });
+      // The blueprint is sized by the interview duration; a question count is only honoured
+      // for focused practice (maxQuestions at session creation).
+      await evalixV1.generateBlueprint(intakeId, {});
       await pollUntil(
         () => evalixV1.getBlueprintStatus(intakeId),
         (s) => {
@@ -1321,10 +1479,26 @@ const LiveInterview = () => {
       setBlueprint(bp);
       await launchV1Session(intakeId, bp);
     } catch (err) {
-      toast.error(err.response?.data?.message || err.response?.data?.error || err.message || 'Failed to start interview.');
+      const message = err.response?.data?.message || err.response?.data?.error || err.message || 'Failed to start interview.';
+      if (immersive) setStartError(message);
+      else toast.error(message);
       setScreen(SCREEN.SETUP);
     }
   };
+
+  // Immersive + prefill: no setup form; start as soon as the room mounts (once, even under StrictMode).
+  const autoStartedRef = useRef(false);
+  useEffect(() => {
+    if (immersive && prefill && !autoStartedRef.current) {
+      autoStartedRef.current = true;
+      handleStart();
+    }
+  }, []);
+
+  // Leaving the room for the results: give the screen back.
+  useEffect(() => {
+    if (immersive && screen === SCREEN.RESULTS && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  }, [immersive, screen]);
 
   const handleResumeExistingIntake = async (existingIntakeId) => {
     if (containerRef.current && !document.fullscreenElement) {
@@ -1775,6 +1949,126 @@ const LiveInterview = () => {
   // Small round icon control used in the room's top bar.
   const roomIconBtn =
     'h-9 w-9 rounded-full bg-bg-surface/80 border border-border-subtle text-text-secondary hover:text-text-primary hover:bg-bg-surface hover:shadow-sm flex items-center justify-center cursor-pointer transition-all';
+
+  // ─── Render: IMMERSIVE (full-page, voice-only room) ─────────────────────────
+  const leaveRoom = () => {
+    stopSpeaking();
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    if (onExit) onExit();
+    else navigate('/');
+  };
+  if (immersive && screen === SCREEN.SETUP) {
+    return (
+      <ImmersiveShell ref={containerRef} title={jobRole}>
+        <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
+          <EvalixOrb state="idle" size="lg" />
+          <h2 className="mt-8 font-display text-[clamp(2rem,5vw,3rem)] font-medium tracking-[-0.045em]">
+            {startError ? 'That didn’t ' : 'Ready when '}
+            <span className="font-serif font-normal italic text-[#C6F8D5]">{startError ? 'work.' : 'you are.'}</span>
+          </h2>
+          {startError && <p className="mt-3 max-w-md text-[15px] leading-relaxed text-white/70">{startError}</p>}
+          <div className="mt-8 flex flex-wrap justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => handleStart()}
+              className="inline-flex h-12 items-center rounded-full bg-white px-7 font-display text-[15px] font-medium text-[#0B4A55] outline-none focus-visible:ring-2 focus-visible:ring-[#B9F5C9] focus-visible:ring-offset-2 focus-visible:ring-offset-[#05313a]"
+            >
+              {startError ? 'Try again' : 'Start the interview'}
+            </button>
+            <button
+              type="button"
+              onClick={leaveRoom}
+              className="inline-flex h-12 items-center rounded-full bg-white/[0.08] px-6 text-[15px] text-white ring-1 ring-inset ring-white/15 outline-none hover:bg-white/15 focus-visible:ring-2 focus-visible:ring-[#B9F5C9]"
+            >
+              Back to setup
+            </button>
+          </div>
+        </div>
+      </ImmersiveShell>
+    );
+  }
+  if (immersive && screen === SCREEN.LOADING) {
+    return (
+      <ImmersiveShell ref={containerRef} title={jobRole}>
+        <div role="status" className="flex flex-1 flex-col items-center justify-center px-6 text-center">
+          <EvalixOrb state="thinking" size="xl" />
+          <h2 className="mt-10 font-display text-[clamp(2rem,5vw,3.25rem)] font-medium leading-none tracking-[-0.045em]">
+            Setting up <span className="font-serif font-normal italic text-[#C6F8D5]">your room.</span>
+          </h2>
+          <p className="mt-4 max-w-md text-[15px] leading-relaxed text-white/60">
+            Shristi is reading your resume and the job, and planning a {difficulty} interview. This can take a minute or two.
+          </p>
+          <div className="relative mt-8 h-1 w-56 overflow-hidden rounded-full bg-white/10">
+            <motion.div
+              className="absolute inset-y-0 w-1/3 rounded-full bg-[#7DF0A6]"
+              animate={{ x: ['-100%', '300%'] }}
+              transition={{ repeat: Infinity, duration: 1.8, ease: 'easeInOut' }}
+            />
+          </div>
+          <p className="sr-only" aria-live="polite">{pipelineStatus}</p>
+          <button
+            type="button"
+            onClick={leaveRoom}
+            className="mt-10 text-[14px] text-white/50 underline-offset-4 outline-none hover:text-white hover:underline focus-visible:ring-2 focus-visible:ring-[#B9F5C9]"
+          >
+            Cancel
+          </button>
+        </div>
+      </ImmersiveShell>
+    );
+  }
+  if (immersive && screen === SCREEN.INTERVIEW && session && session.voiceMode === 'GEMINI_LIVE') {
+    return (
+      <ImmersiveShell ref={containerRef} title={session.targetRole || jobRole}>
+        <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col px-4 pb-6 pt-4 sm:px-8">
+          <div className="theme-interview flex min-h-0 flex-1 flex-col">
+            <GeminiLiveArena
+              session={session}
+              disclosure={session.liveDisclosure}
+              onCompleted={(sid) => handleComplete(sid)}
+              onFallback={(result) => {
+                toast('Switched to standard voice.');
+                setSession((prev) => ({
+                  ...prev,
+                  voiceMode: 'LEGACY',
+                  ...(result?.activePrompt ? { openingPromptText: result.activePrompt.text } : {}),
+                }));
+              }}
+            />
+          </div>
+        </div>
+      </ImmersiveShell>
+    );
+  }
+  if (immersive && screen === SCREEN.INTERVIEW && session) {
+    const total = session.totalQuestions || blueprint?.questionCount || Number(totalQuestions) || 5;
+    const orb = isSpeaking ? 'speaking' : isRecording ? 'listening' : isThinking || isTranscribing ? 'evaluating' : 'idle';
+    const prompt = session.activePrompt?.text || session.questions?.[currentQIndex]?.question || shristiMessage;
+    return (
+      <ImmersiveVoiceStage
+        ref={containerRef}
+        role={session.targetRole || session.jobRole || jobRole}
+        questionIndex={currentQIndex}
+        totalQuestions={total}
+        isSmallTalkPhase={isSmallTalkPhase}
+        orbState={orb}
+        isSpeaking={isSpeaking}
+        isRecording={isRecording}
+        isThinking={isThinking}
+        isTranscribing={isTranscribing}
+        isSubmitting={isSubmitting}
+        isMuted={isMuted}
+        elapsed={formatClock(elapsedSeconds)}
+        recorderError={recorderError}
+        noSpeechHint={noSpeechHint}
+        srPrompt={shristiMessage || prompt}
+        onToggleRecording={toggleRecording}
+        onHint={handleAskHintOrCalm}
+        onToggleMute={toggleMute}
+        onEnd={() => handleComplete()}
+      />
+    );
+  }
 
   // ─── Render: LOADING ─────────────────────────────────────────────────────────
   if (screen === SCREEN.LOADING) {
@@ -2291,10 +2585,10 @@ const LiveInterview = () => {
 
   return (
     <div className="space-y-2 animate-fade-in">
-      <SEOHead title="Live AI Voice Interview — Evalix" />
+      {!embedded && <SEOHead title="Live AI Voice Interview — Evalix" />}
 
       {/* Page Header */}
-      <PageHeader
+      {!embedded && <PageHeader
         eyebrow="Voice interview room"
         title="Live AI Voice"
         accent="Interview"
@@ -2303,7 +2597,7 @@ const LiveInterview = () => {
             Upload your <strong className="text-text-primary font-semibold">Resume &amp; Job Details</strong> to run a realistic mock, guided practice, or focused skill voice interview with <strong className="text-text-primary font-semibold">Shristi AI</strong>.
           </>
         }
-      />
+      />}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Column: configuration form */}

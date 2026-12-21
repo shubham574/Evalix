@@ -15,7 +15,7 @@ const generateConfigSchema = z.preprocess(
     interviewType: interviewTypeSchema.optional(),
     durationMinutes: z.number().int().min(15).max(120).optional(),
     reason: z.string().trim().max(500).optional(),
-  })
+  }).strict() // unknown options are rejected, never silently dropped (audit P-9)
 );
 
 const regenerateRateLimiter = rateLimit({

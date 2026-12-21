@@ -1,7 +1,74 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useGeminiLive } from '../../../hooks/useGeminiLive';
 import { VOICE_STATES } from '../../../services/geminiLive/voiceStates';
 import { ConnectionStatus, InterviewAudioVisualizer, LiveTranscript, VoiceControls } from './LiveVoiceParts';
+
+const LISTEN_WITHOUT_VOICE_MS = 12000;
+
+/**
+ * "We can't hear you" banner. Shown when the input is digitally silent (dead/muted device) or
+ * when Shristi has been listening for a while and the mic has never picked up a voice-level
+ * sound. Lets the candidate switch input device without leaving the interview.
+ */
+const MicCheck = ({ live }) => {
+  const [devices, setDevices] = useState([]);
+  const [listeningMs, setListeningMs] = useState(0);
+  const lastTick = useRef(null);
+  const listening = live.state === VOICE_STATES.LISTENING;
+
+  // Accumulate listening time (only while Shristi waits for the candidate).
+  useEffect(() => {
+    if (!listening || live.micHeardVoice) {
+      lastTick.current = null;
+      return undefined;
+    }
+    const id = setInterval(() => {
+      const now = performance.now();
+      if (lastTick.current != null) setListeningMs((ms) => ms + (now - lastTick.current));
+      lastTick.current = now;
+    }, 1000);
+    return () => clearInterval(id);
+  }, [listening, live.micHeardVoice]);
+
+  const show =
+    !live.isMuted && listening && (live.micSilent || (!live.micHeardVoice && listeningMs > LISTEN_WITHOUT_VOICE_MS));
+
+  useEffect(() => {
+    if (!show || !navigator.mediaDevices?.enumerateDevices) return;
+    navigator.mediaDevices
+      .enumerateDevices()
+      .then((list) => setDevices(list.filter((d) => d.kind === 'audioinput' && d.deviceId)))
+      .catch(() => setDevices([]));
+  }, [show]);
+
+  if (!show) return null;
+  return (
+    <div role="alert" className="flex flex-col gap-2 rounded-[12px] border border-[#FBBF24]/40 bg-[#FBBF24]/10 p-3 text-sm text-text-primary">
+      <span>
+        We can&apos;t hear you{live.micLabel ? ` on “${live.micLabel}”` : ''}. Check that this microphone is not muted, or pick another one.
+      </span>
+      {devices.length > 1 && (
+        <select
+          aria-label="Microphone"
+          className="rounded-[10px] border border-border-subtle bg-bg-surface px-2 py-1.5 text-sm text-text-primary"
+          defaultValue=""
+          onChange={(e) => {
+            if (!e.target.value) return;
+            setListeningMs(0);
+            live.switchMic(e.target.value).catch(() => {});
+          }}
+        >
+          <option value="">Choose a microphone…</option>
+          {devices.map((d, i) => (
+            <option key={d.deviceId} value={d.deviceId}>
+              {d.label || `Microphone ${i + 1}`}
+            </option>
+          ))}
+        </select>
+      )}
+    </div>
+  );
+};
 
 /**
  * Real-time speech-to-speech interview with Gemini Live. M5 stays authoritative: every
@@ -80,6 +147,7 @@ export const GeminiLiveArena = ({ session, disclosure, onCompleted, onFallback }
       ) : (
         <>
           <InterviewAudioVisualizer micLevel={live.micLevel} outputLevel={live.outputLevel} state={live.state} />
+          <MicCheck live={live} />
           <LiveTranscript transcript={live.transcript} partial={live.partial} />
           <VoiceControls
             state={live.state}

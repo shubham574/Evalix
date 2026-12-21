@@ -34,7 +34,10 @@ app.use(helmet({
 if (process.env.LOAD_TEST !== 'true' && process.env.NODE_ENV !== 'test') {
   app.use(morgan('dev'));
 }
-app.use(clerkMiddleware());
+// Clerk rejects a token whose issued-at time is ahead of this machine's clock, allowing only 5s
+// by default. A machine a few seconds slow then fails every freshly issued token ("please sign
+// in" while signed in), so allow a modest skew. Tokens still expire after their ~60s lifetime.
+app.use(clerkMiddleware({ clockSkewInMs: Number(process.env.CLERK_CLOCK_SKEW_MS) || 30000 }));
 
 // Existing Routes
 const jobAnalysisRoutes = require('./routes/jobAnalysis.routes');

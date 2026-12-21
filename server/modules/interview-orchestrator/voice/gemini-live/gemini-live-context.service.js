@@ -5,7 +5,6 @@ const { getEffectiveBlueprintForSession } = require('../../practice/focused-prac
 const { getCurrentStage, getNextStage } = require('../../runtime/stage-manager');
 const {
   findQuestionById,
-  getNextUnaskedQuestion,
   getFollowUpPolicy,
   getQuestionCompetencyId,
 } = require('../../runtime/question-manager');
@@ -13,6 +12,9 @@ const { getTimeSnapshot } = require('../../runtime/time-manager');
 const candidateMemory = require('../../../candidate-memory');
 const { buildCandidateContext } = require('../../context/candidate-context-builder');
 const { computeAllowedActions } = require('../../adaptive/adaptive-engine');
+const strategyEngine = require('../../../interview-strategy/strategy.service');
+const InterviewTurn = require('../../turns/interviewTurn.model');
+const env = require('../../../../config/env');
 
 const competencyName = (blueprint, competencyId) => {
   const comp = (blueprint.competencies || []).find((c) => c.competencyId === competencyId);
@@ -35,10 +37,27 @@ const loadLiveState = async (session, now = new Date()) => {
   const internalBlueprint = getEffectiveBlueprintForSession(session, toInternalOrchestratorBlueprint(blueprintDoc));
   const currentStage = getCurrentStage(session);
   const currentQuestion = findQuestionById(internalBlueprint, session.currentQuestionId);
-  const nextQuestionCandidate = currentStage ? getNextUnaskedQuestion(session, internalBlueprint, currentStage.stageId) : null;
   const nextStageCandidate = getNextStage(session)?.stage || null;
-  const followUpPolicy = getFollowUpPolicy(internalBlueprint, currentQuestion?.questionId);
   const timeSnapshot = getTimeSnapshot(session, now);
+  // Same Interview Strategy Engine as the text path: state from working memory (Redis when
+  // current, Mongo otherwise), recovered from turns for sessions that predate it.
+  const { memory } = await candidateMemory.getWorkingMemory(session);
+  const strategyLoad = await strategyEngine.loadStrategyState({
+    session,
+    blueprint: internalBlueprint,
+    memory,
+    loadTurns: () => InterviewTurn.find({ sessionId: session._id }).sort({ turnNumber: 1 }).lean(),
+  });
+  const strategyTurn = strategyEngine.planTurn({
+    session,
+    blueprint: internalBlueprint,
+    state: strategyLoad.state,
+    timeSnapshot,
+    currentQuestion,
+    followUpPolicy: getFollowUpPolicy(internalBlueprint, currentQuestion?.questionId),
+  });
+  const nextQuestionCandidate = currentStage ? strategyTurn.nextQuestion : null;
+  const followUpPolicy = strategyTurn.followUpPolicy;
   const allowedActions = computeAllowedActions({
     session,
     currentQuestion,
@@ -56,6 +75,9 @@ const loadLiveState = async (session, now = new Date()) => {
     followUpPolicy,
     timeSnapshot,
     allowedActions,
+    memory,
+    strategyLoad,
+    strategyTurn,
   };
 };
 
@@ -79,8 +101,26 @@ const publicQuestionView = (blueprint, question, session) => {
  * Minimal, bounded, PII-light context for the Live system instruction. It is locked into the
  * ephemeral token server-side and never sent to the browser.
  */
+/**
+ * Is the opening warm-up (introduction + small talk) still running? It ends when Shristi calls
+ * begin_interview, and is force-ended once the candidate has answered a question, the plan has
+ * moved past the first question, or the warm-up has used its turn budget (guardrail).
+ */
+const getWarmUpStatus = async (session) => {
+  if (session.liveVoice?.warmUpCompletedAt) return { active: false, turns: 0 };
+  if (session.practiceMode === 'GUIDED_PRACTICE' || Number(session.currentQuestionIndex || 0) > 0) {
+    return { active: false, turns: 0 };
+  }
+  const [answered, turns] = await Promise.all([
+    InterviewTurn.exists({ sessionId: session._id, speaker: 'CANDIDATE', questionId: { $ne: null } }),
+    InterviewTurn.countDocuments({ sessionId: session._id, speaker: 'CANDIDATE', questionId: null }),
+  ]);
+  return { active: !answered && turns < env.GEMINI_LIVE_WARMUP_MAX_TURNS, turns };
+};
+
 const buildLiveContext = async (session, now = new Date()) => {
   const state = await loadLiveState(session, now);
+  const warmUp = await getWarmUpStatus(session);
   const { internalBlueprint, currentStage, currentQuestion, followUpPolicy, timeSnapshot } = state;
 
   let analysisDoc = null;
@@ -88,9 +128,9 @@ const buildLiveContext = async (session, now = new Date()) => {
     analysisDoc = await CandidateJobAnalysis.findById(session.candidateAnalysisId).lean();
   }
   const cc = buildCandidateContext({ session, internalBlueprint, analysisDoc });
-  // Shared working memory (Redis when current, MongoDB otherwise). On a reconnect this is how
-  // the restored Live session gets the same context the text path would see.
-  const { memory } = await candidateMemory.getWorkingMemory(session);
+  // Shared working memory (Redis when current, MongoDB otherwise), loaded by loadLiveState.
+  // On a reconnect this is how the restored Live session gets the same context as text.
+  const { memory } = state;
 
   const rubric = currentQuestion
     ? (internalBlueprint.evaluationRubrics || []).find(
@@ -117,6 +157,7 @@ const buildLiveContext = async (session, now = new Date()) => {
         mode: session.practiceMode || 'REALISTIC_MOCK',
         targetRole: session.targetRole,
         seniorityLevel: session.seniorityLevel,
+        warmUpPending: warmUp.active,
         totalDurationSeconds: timeSnapshot.totalDurationSeconds,
         remainingSeconds: timeSnapshot.remainingSessionSeconds,
         currentStage: currentStage ? { stageId: currentStage.stageId, title: currentStage.title || currentStage.stageName } : null,
@@ -143,6 +184,8 @@ const buildLiveContext = async (session, now = new Date()) => {
         })),
         // Bounded, evidence-backed summary from EARLIER interviews (CIM); null when disabled.
         candidateHistory: memory?.longTermContext || null,
+        // Interview Strategy Engine brief (names and statuses only; no scores or weights).
+        strategyBrief: state.strategyTurn?.brief || null,
       },
     },
   };
@@ -151,6 +194,7 @@ const buildLiveContext = async (session, now = new Date()) => {
 module.exports = {
   loadLiveState,
   buildLiveContext,
+  getWarmUpStatus,
   publicQuestionView,
   questionText,
 };

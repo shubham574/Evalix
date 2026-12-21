@@ -16,6 +16,31 @@ const randomId = () =>
     : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
 
 const MAX_RECONNECT_ATTEMPTS = 3;
+// Stall guard: Shristi ended her turn after the candidate spoke without saying anything (e.g.
+// she only saved a silent note). Wait this long, then prompt her to continue (bounded).
+const STALL_NUDGE_MS = 5000;
+const MAX_STALL_NUDGES = 2;
+export const STALL_NUDGE_MESSAGE =
+  'SYSTEM: The candidate has finished and is waiting for you. Respond to what they just said now and continue the interview: ask one follow-up (request_follow_up) or move on (advance_question). Do not mention this message.';
+const significantWords = (text) =>
+  String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 3);
+
+/** Did Shristi already say (most of) this text aloud? Output transcripts are fuzzy, so overlap. */
+export const alreadySaid = (spoken, text) => {
+  const target = significantWords(text);
+  if (target.length < 3) return false;
+  const heard = new Set(significantWords(spoken));
+  return target.filter((w) => heard.has(w)).length / target.length >= 0.6;
+};
+
+// Tools that never move the conversation forward on their own.
+const SILENT_TOOLS = new Set(['record_answer_insights']);
+const MAX_UNSYNCED_RETRY_ROUNDS = 5;
+const UNSYNCED_RETRY_DELAY_MS = 3000;
 
 /**
  * Browser-side Gemini Live session for one interview.
@@ -63,6 +88,16 @@ export class GeminiLiveClient {
     this.inFlightTools = new Map();
     this.suppressAudioUntilTurnEnd = false;
     this.metrics = {};
+    this.unsynced = new Map(); // idempotencyKey -> utterance not yet confirmed by M5
+    this.unsyncedTimer = null;
+    this.unsyncedRetries = 0;
+    // Has Shristi spoken or taken a next step since the candidate last spoke?
+    this.progressSinceCandidate = true;
+    this.candidateSpokeSinceProgress = false;
+    this.stallNudges = 0;
+    this.stallTimer = null;
+    this.aiTextSinceCandidate = '';
+    this.aiAudioSinceCandidate = false;
 
     this.transcripts = createTranscriptAccumulator({
       keyPrefix: `live:${randomId()}`,
@@ -233,6 +268,8 @@ export class GeminiLiveClient {
     return {
       onAudio: (data, mime) => {
         if (this.suppressAudioUntilTurnEnd) return;
+        this.aiAudioSinceCandidate = true;
+        this.noteProgress();
         this.mark('firstAudio');
         this.setState(VOICE_STATES.SPEAKING);
         this.cb.onAudio(data, mime);
@@ -246,12 +283,14 @@ export class GeminiLiveClient {
       },
       onInputTranscript: (text, finished) => {
         this.mark('firstInputTranscript');
+        this.noteCandidateSpeech();
         this.transcripts.addInput(text, Boolean(finished));
         this.cb.onTranscript({ speaker: 'CANDIDATE', text: this.transcripts.pendingText('CANDIDATE'), final: false });
         if (this.state !== VOICE_STATES.SPEAKING) this.setState(VOICE_STATES.LISTENING);
       },
       onOutputTranscript: (text) => {
         if (this.suppressAudioUntilTurnEnd) return;
+        this.aiTextSinceCandidate = `${this.aiTextSinceCandidate} ${text}`.slice(-4000);
         this.transcripts.addOutput(text);
         this.cb.onTranscript({ speaker: 'AI', text: this.transcripts.pendingText('AI'), final: false });
       },
@@ -259,6 +298,7 @@ export class GeminiLiveClient {
         this.transcripts.turnComplete();
         this.suppressAudioUntilTurnEnd = false;
         if (this.ending) return; // wait for close
+        this.armStallGuard();
         if (this.reconnectAfterTurn) {
           this.reconnectAfterTurn = false;
           this.reconnect('goAway');
@@ -283,6 +323,43 @@ export class GeminiLiveClient {
     };
   }
 
+  // ------------------------------------------------------------------ stall guard
+  noteProgress() {
+    this.progressSinceCandidate = true;
+    this.candidateSpokeSinceProgress = false;
+    this.clearStallGuard();
+  }
+
+  noteCandidateSpeech() {
+    if (!this.candidateSpokeSinceProgress) this.stallNudges = 0; // a new candidate turn
+    this.progressSinceCandidate = false;
+    this.candidateSpokeSinceProgress = true;
+    this.aiTextSinceCandidate = '';
+    this.aiAudioSinceCandidate = false;
+    this.clearStallGuard();
+  }
+
+  clearStallGuard() {
+    if (this.stallTimer) clearTimeout(this.stallTimer);
+    this.stallTimer = null;
+  }
+
+  /** Shristi's turn ended with nothing said after the candidate spoke: nudge her, bounded. */
+  armStallGuard() {
+    this.clearStallGuard();
+    if (this.progressSinceCandidate || !this.candidateSpokeSinceProgress) return;
+    if (this.stallNudges >= MAX_STALL_NUDGES) return;
+    this.stallTimer = setTimeout(() => {
+      this.stallTimer = null;
+      const idle = this.state === VOICE_STATES.LISTENING || this.state === VOICE_STATES.PROCESSING;
+      if (!this.liveSession || this.ending || !idle || this.inFlightTools.size > 0) return;
+      if (this.progressSinceCandidate || !this.candidateSpokeSinceProgress) return;
+      this.stallNudges += 1;
+      this.cb.onMetric('stallNudge', this.stallNudges);
+      this.sendControlMessage(STALL_NUDGE_MESSAGE);
+    }, STALL_NUDGE_MS);
+  }
+
   /** Called by the playback hook when queued audio finishes. */
   playbackIdle() {
     if (this.state === VOICE_STATES.SPEAKING || this.state === VOICE_STATES.INTERRUPTED) this.setState(VOICE_STATES.LISTENING);
@@ -290,9 +367,49 @@ export class GeminiLiveClient {
 
   persistUtterance(utterance) {
     this.cb.onTranscript({ ...utterance, final: true });
+    this.syncUtterance(utterance);
+  }
+
+  /**
+   * Write one utterance through the ordered M5 queue. A write that still fails after the
+   * queue's own retries is kept (bounded) and retried later instead of being dropped, and is
+   * sent with a keepalive request if the tab closes first (audit V-4).
+   */
+  syncUtterance(utterance) {
+    const key = utterance.idempotencyKey;
+    this.unsynced.set(key, utterance);
     this.queue
       .enqueue(() => this.api.persistLiveTurn(this.sessionId, utterance))
-      .catch((err) => this.cb.onError({ code: 'LIVE_TRANSCRIPT_SYNC_FAILED', message: err?.message || 'Transcript sync failed', soft: true }));
+      .then(() => this.unsynced.delete(key))
+      .catch((err) => {
+        const status = err?.response?.status ?? err?.status;
+        if (status && status >= 400 && status < 500 && status !== 429) {
+          this.unsynced.delete(key); // rejected by M5 (not transient): retrying cannot help
+        } else {
+          this.scheduleUnsyncedRetry();
+        }
+        this.cb.onError({ code: 'LIVE_TRANSCRIPT_SYNC_FAILED', message: err?.message || 'Transcript sync failed', soft: true });
+      });
+  }
+
+  scheduleUnsyncedRetry() {
+    if (this.unsyncedTimer || this.unsyncedRetries >= MAX_UNSYNCED_RETRY_ROUNDS) return;
+    this.unsyncedRetries += 1;
+    this.unsyncedTimer = setTimeout(() => {
+      this.unsyncedTimer = null;
+      for (const u of [...this.unsynced.values()]) this.syncUtterance(u);
+    }, UNSYNCED_RETRY_DELAY_MS * this.unsyncedRetries);
+  }
+
+  /** Tab is closing: finish partial utterances and send everything unsent with keepalive. */
+  flushOnPageHide() {
+    this.transcripts.flushAll();
+    if (typeof this.api.persistLiveTurnOnUnload !== 'function') return 0;
+    let sent = 0;
+    for (const u of this.unsynced.values()) {
+      if (this.api.persistLiveTurnOnUnload(this.sessionId, u)) sent += 1;
+    }
+    return sent;
   }
 
   handleToolCalls(calls) {
@@ -302,6 +419,7 @@ export class GeminiLiveClient {
     for (const call of calls) {
       if (!call?.id || !call?.name) continue;
       if (this.inFlightTools.has(call.id)) continue; // duplicate delivery
+      if (!SILENT_TOOLS.has(call.name)) this.noteProgress();
       const started = this.now();
       this.cb.onToolActivity({ type: 'started', id: call.id, name: call.name });
       const p = this.queue
@@ -327,7 +445,25 @@ export class GeminiLiveClient {
     }
   }
 
-  respondToTool(call, result, started) {
+  /**
+   * Shristi is already talking while her follow-up waits for approval. Her output transcript
+   * lags the audio by about a second, so give it a moment to show whether she already asked it.
+   */
+  async waitForSpokenFollowUp(text, { timeoutMs = 3000, stepMs = 150 } = {}) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (alreadySaid(this.aiTextSinceCandidate, text)) return true;
+      await new Promise((r) => setTimeout(r, stepMs));
+    }
+    return alreadySaid(this.aiTextSinceCandidate, text);
+  }
+
+  async respondToTool(call, result, started) {
+    const connection = this.connectionId;
+    if (call.name === 'request_follow_up' && result?.approved && this.aiAudioSinceCandidate) {
+      await this.waitForSpokenFollowUp(call.args?.followUpText);
+      if (connection !== this.connectionId) return; // reconnected meanwhile: the model no longer waits
+    }
     const latency = this.now() - started;
     this.cb.onMetric('toolLatency', latency, { name: call.name });
     this.cb.onToolActivity({ type: 'completed', id: call.id, name: call.name, result, latencyMs: latency });
@@ -336,8 +472,22 @@ export class GeminiLiveClient {
       return; // the model no longer expects this response
     }
     if (!this.liveSession) return;
-    const response = { id: call.id, name: call.name, response: result || {} };
-    if (call.name === 'record_answer_insights') response.scheduling = 'SILENT';
+    let payload = result || {};
+    // Shristi sometimes says the follow-up before the (blocking) approval comes back; telling
+    // her to "ask it now" then makes her say it twice. If she already said it, say so.
+    if (call.name === 'request_follow_up' && payload.approved && alreadySaid(this.aiTextSinceCandidate, call.args?.followUpText)) {
+      payload = {
+        ...payload,
+        alreadyAsked: true,
+        guidance: 'You already asked this follow-up aloud. Do not repeat or rephrase it; stay silent and wait for the candidate to answer.',
+      };
+    }
+    const response = { id: call.id, name: call.name, response: payload };
+    if (SILENT_TOOLS.has(call.name)) {
+      // SILENT only when Shristi already moved on (spoke or called a next-step tool). If the
+      // note was all she did, SILENT would leave her mute forever: let her continue when idle.
+      response.scheduling = this.progressSinceCandidate ? 'SILENT' : 'WHEN_IDLE';
+    }
     this.liveSession.sendToolResponse({ functionResponses: [response] });
 
     if (call.name === 'end_interview' && result?.ended) {
@@ -354,6 +504,7 @@ export class GeminiLiveClient {
   /** Pause: close the socket (no billing while paused); resume reconnects with context. */
   pauseLocal() {
     this.transcripts.flushAll();
+    this.clearStallGuard();
     this.intentionalClose = true;
     this.connectionId += 1;
     if (this.liveSession) {
@@ -393,6 +544,7 @@ export class GeminiLiveClient {
   /** Close everything (unmount / end). Waits for pending M5 writes to settle first. */
   async disconnect() {
     this.transcripts.flushAll();
+    this.clearStallGuard();
     this.intentionalClose = true;
     this.connectionId += 1;
     if (this.liveSession) {
@@ -403,6 +555,13 @@ export class GeminiLiveClient {
       }
     }
     this.liveSession = null;
+    await this.queue.drain();
+    if (this.unsyncedTimer) {
+      clearTimeout(this.unsyncedTimer);
+      this.unsyncedTimer = null;
+    }
+    // Last chance for writes that failed earlier (idempotent), then wait for them too.
+    for (const u of [...this.unsynced.values()]) this.syncUtterance(u);
     await this.queue.drain();
     this.resumptionHandle = null;
     this.tokenInfo = null;

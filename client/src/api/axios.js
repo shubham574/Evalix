@@ -13,6 +13,12 @@ const API_URL =
     ? 'http://localhost:5000/api'
     : 'https://interviewai-backend-2n3q.onrender.com/api');
 
+// Last bearer token this tab sent (memory only). Lets a keepalive request on tab close carry
+// auth without an async token fetch the browser would not wait for.
+let lastAuthToken = null;
+export const getLastAuthToken = () => lastAuthToken;
+export const API_BASE_URL = API_URL;
+
 const api = axios.create({
   baseURL: API_URL,
   headers: {
@@ -38,6 +44,9 @@ api.interceptors.request.use(
       }
     }
     
+    const auth = config.headers.Authorization;
+    if (typeof auth === 'string' && auth.startsWith('Bearer ')) lastAuthToken = auth.slice(7);
+
     // Add custom Gemini API Key if it exists
     const geminiKey = localStorage.getItem('custom_gemini_key');
     if (geminiKey) {
@@ -58,10 +67,25 @@ api.interceptors.request.use(
 // Response interceptor to handle errors
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
+  async (error) => {
+    const config = error.config;
     if (error.response && error.response.status === 401) {
-      const isAuthEndpoint = error.config?.url?.includes('/auth');
-      if (!isAuthEndpoint && window.Clerk) {
+      const isAuthEndpoint = config?.url?.includes('/auth');
+      // Still signed in? The token was likely rejected on timing (clock skew, just expired):
+      // retry once with a freshly minted one before treating it as signed out.
+      if (!isAuthEndpoint && config && !config.__authRetried && window.Clerk?.session) {
+        try {
+          const token = await window.Clerk.session.getToken({ skipCache: true });
+          if (token) {
+            config.__authRetried = true;
+            config.headers.Authorization = `Bearer ${token}`;
+            return api.request(config);
+          }
+        } catch {
+          /* fall through to sign-in */
+        }
+      }
+      if (!isAuthEndpoint && window.Clerk && !window.Clerk.session) {
         window.Clerk.redirectToSignIn();
       }
     }

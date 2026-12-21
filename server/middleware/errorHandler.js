@@ -48,10 +48,17 @@ const errorHandler = (err, req, res, next) => {
     error = new ApiError(401, message);
   }
 
-  res.status(error.statusCode || 500).json({
+  const status = error.statusCode || 500;
+  // Unexpected (non-operational) server errors never return their raw message: it can leak
+  // internals such as file paths, provider responses or query details (audit S-7). Errors
+  // the code raised on purpose (ApiError/AppError, isOperational) keep their message.
+  const exposeMessage = status < 500 || err.isOperational === true || error.isOperational === true;
+  const message = exposeMessage ? error.message || 'Server Error' : 'Server Error';
+
+  res.status(status).json({
     success: false,
-    message: error.message || 'Server Error',
-    error: error.message || 'Server Error',
+    message,
+    error: message,
     ...(err.code && typeof err.code === 'string' && { code: err.code }),
     ...(err.details && { details: err.details }),
     ...(process.env.NODE_ENV === 'development' && { stack: err.stack }),

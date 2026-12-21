@@ -23,12 +23,12 @@ const {
 const runMigration = async () => {
   await mongoose.connect(env.MONGODB_URI);
   await Promise.all([
-    InterviewEvaluationRun.syncIndexes(),
-    QuestionEvaluation.syncIndexes(),
-    CompetencyEvaluation.syncIndexes(),
-    InterviewReport.syncIndexes(),
-    InterviewEvaluationJob.syncIndexes(),
-    EvaluationReviewEvent.syncIndexes(),
+    InterviewEvaluationRun.createIndexes(),
+    QuestionEvaluation.createIndexes(),
+    CompetencyEvaluation.createIndexes(),
+    InterviewReport.createIndexes(),
+    InterviewEvaluationJob.createIndexes(),
+    EvaluationReviewEvent.createIndexes(),
   ]);
   console.log('Module 6 interview evaluation indexes synchronized.');
   await mongoose.disconnect();

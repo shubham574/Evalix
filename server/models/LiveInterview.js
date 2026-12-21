@@ -76,4 +76,7 @@ const LiveInterviewSchema = new mongoose.Schema(
   }
 );
 
+// History lists and per-user lookups filter by userId and sort by newest (audit D-2).
+LiveInterviewSchema.index({ userId: 1, createdAt: -1 });
+
 module.exports = mongoose.model('LiveInterview', LiveInterviewSchema);

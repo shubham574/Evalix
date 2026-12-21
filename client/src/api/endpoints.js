@@ -34,6 +34,8 @@ export const API = {
   },
   RESUME: {
     ANALYZE: '/resume/analyze',
+    ROAST: '/resume/roast',
+    FIX: '/resume/fix',
   },
   DASHBOARD: {
     STATS: '/dashboard/stats',
@@ -92,6 +94,7 @@ export const API = {
       RESUME: (sessionId) => `/v1/interview-sessions/${sessionId}/resume`,
       END: (sessionId) => `/v1/interview-sessions/${sessionId}/end`,
       TURNS: (sessionId) => `/v1/interview-sessions/${sessionId}/turns`,
+      WARM_UP: (sessionId) => `/v1/interview-sessions/${sessionId}/warm-up`,
       INTERRUPT: (sessionId) => `/v1/interview-sessions/${sessionId}/interrupt`,
       TRANSCRIPT: (sessionId) => `/v1/interview-sessions/${sessionId}/transcript`,
       VOICE_CONFIG: (sessionId) => `/v1/interview-sessions/${sessionId}/voice-config`,

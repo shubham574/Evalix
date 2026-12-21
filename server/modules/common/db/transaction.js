@@ -8,6 +8,8 @@ const mongoose = require('mongoose');
  * @param {(session: import('mongoose').ClientSession | null) => Promise<T>} work
  * @returns {Promise<T>}
  */
+let warnedStandalone = false;
+
 const withTransaction = async (work) => {
   const session = await mongoose.startSession();
   try {
@@ -23,6 +25,20 @@ const withTransaction = async (work) => {
       msg.includes('Transaction numbers are only allowed on a replica set member') ||
       msg.includes('sessions are not supported')
     ) {
+      // Audit D-7: without a transaction, multi-document writes (e.g. an interview turn) can
+      // be left half-applied. Never silently in production/staging; elsewhere warn once.
+      const nodeEnv = process.env.NODE_ENV || 'development';
+      if (['production', 'staging'].includes(nodeEnv) && process.env.MONGODB_ALLOW_STANDALONE !== 'true') {
+        const e = new Error(
+          'MongoDB transactions are unavailable (standalone server). Use a replica set or Atlas, or set MONGODB_ALLOW_STANDALONE=true to accept non-atomic writes.'
+        );
+        e.code = 'TRANSACTIONS_UNAVAILABLE';
+        throw e;
+      }
+      if (!warnedStandalone) {
+        warnedStandalone = true;
+        console.warn('[db] MongoDB is standalone: running WITHOUT transactions (multi-document writes are not atomic). Use a replica set in production.');
+      }
       return work(null);
     }
     throw err;

@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'react-hot-toast';
 // Components
@@ -28,6 +28,8 @@ const ResumeAnalyzer = React.lazy(() => import('./pages/ResumeAnalyzer'));
 const History = React.lazy(() => import('./pages/History'));
 const Profile = React.lazy(() => import('./pages/Profile'));
 const LiveInterview = React.lazy(() => import('./pages/LiveInterview'));
+const Roast = React.lazy(() => import('./pages/Roast'));
+const InterviewSetup = React.lazy(() => import('./pages/InterviewSetup'));
 const ReactMockInterview = React.lazy(() => import('./pages/ReactMockInterview'));
 const ResumeQuestions = React.lazy(() => import('./pages/ResumeQuestions'));
 const SystemDesignMockInterview = React.lazy(() => import('./pages/SystemDesignMockInterview'));
@@ -78,6 +80,25 @@ function App() {
               <Route path="/mock-interview-for-freshers" element={<FreshersMockInterview />} />
               <Route path="/login/*" element={<Login />} />
               <Route path="/register/*" element={<Register />} />
+
+              {/* Start flow: the landing page's Start sheet leads to these full-screen ocean pages (no sidebar) */}
+              <Route path="/start" element={<Navigate to="/?start=1" replace />} />
+              <Route
+                path="/roast"
+                element={
+                  <ProtectedRoute>
+                    <Roast />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/interview"
+                element={
+                  <ProtectedRoute>
+                    <InterviewSetup />
+                  </ProtectedRoute>
+                }
+              />
 
               {/* Protected Routes inside Layout */}
               <Route

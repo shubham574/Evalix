@@ -133,6 +133,10 @@ const sessionMemorySchema = new mongoose.Schema(
     // Candidate Intelligence Model: bounded, evidence-backed context retrieved from earlier
     // interviews when the session was created (null when CIM is disabled or nothing relevant).
     longTermContext: { type: mongoose.Schema.Types.Mixed, default: null },
+    // Interview Strategy Engine state (modules/interview-strategy): objectives, evidence-based
+    // competency progress, difficulty, time reserve, dynamic follow-up registry, checkpoints.
+    // Updated in the same transaction as the turn; validated by strategy-state.schema on read.
+    strategy: { type: mongoose.Schema.Types.Mixed, default: null },
     // Idempotency ledger: turn keys whose memory update has already been applied.
     appliedTurnKeys: { type: [String], default: [] },
   },

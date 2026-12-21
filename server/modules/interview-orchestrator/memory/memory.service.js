@@ -1,4 +1,6 @@
 const crypto = require('crypto');
+const { applyStrategyEvent } = require('../../interview-strategy/strategy.service');
+const { parseStrategyState } = require('../../interview-strategy/strategy-state.schema');
 const SessionMemory = require('./sessionMemory.model');
 const env = require('../../../config/env');
 
@@ -57,7 +59,7 @@ const buildCandidateSummary = ({ session, blueprint, candidateContext = null }) 
   return clean(parts.join(' '), 800);
 };
 
-const initializeSessionMemory = async (session, blueprint, dbSession = null, { candidateContext = null, longTermContext = null } = {}) => {
+const initializeSessionMemory = async (session, blueprint, dbSession = null, { candidateContext = null, longTermContext = null, strategy = null } = {}) => {
   const competencies = Array.isArray(blueprint.competencies) ? blueprint.competencies : [];
   const competencyCoverage = competencies.map((c) => ({
     competencyId: c.competencyId,
@@ -74,6 +76,7 @@ const initializeSessionMemory = async (session, blueprint, dbSession = null, { c
     rollingSummary: `Interview started for ${blueprint.targetRole || session.targetRole} (${blueprint.seniorityLevel || session.seniorityLevel}).`,
     candidateSummary: buildCandidateSummary({ session, blueprint, candidateContext }),
     longTermContext: longTermContext || null,
+    strategy: strategy || null,
     currentStageId: session.currentStageId || null,
     keyClaims: [],
     candidateTopicsMentioned: [],
@@ -169,6 +172,7 @@ const applyTurnToMemory = (
     intent = null,
     answerUnderstanding = null,
     difficultyAdjustment = null,
+    strategyEvent = null,
   }
 ) => {
   const key = turnKey || `${speaker}:${turnNumber}`;
@@ -312,6 +316,16 @@ const applyTurnToMemory = (
     memory.snapshotVersion = (memory.snapshotVersion || 1) + 1;
   }
 
+  // Interview strategy: applied under the same idempotency guard and in the same save.
+  if (strategyEvent && memory.strategy) {
+    const before = memory.strategy;
+    const after = applyStrategyEvent(before, { ...strategyEvent, turnNumber: strategyEvent.turnNumber ?? turnNumber });
+    if (after !== before) {
+      memory.strategy = after;
+      memory.markModified('strategy');
+    }
+  }
+
   pushBounded(memory.appliedTurnKeys, key, MAX_APPLIED_KEYS);
   return true;
 };
@@ -323,10 +337,16 @@ const applyTurnToMemory = (
  * @param {object[]} entries  see applyTurnToMemory
  * @param {import('mongoose').ClientSession|null} dbSession
  */
-const updateSessionMemoryAfterTurns = async (sessionObjectId, entries, dbSession = null) => {
+const updateSessionMemoryAfterTurns = async (sessionObjectId, entries, dbSession = null, { strategyInit = null } = {}) => {
   const memory = await SessionMemory.findOne({ sessionId: sessionObjectId }).session(dbSession || null);
   if (!memory) return null;
   let changed = false;
+  // A recovered/initialised strategy (session predating the engine) is persisted with the turn.
+  if (strategyInit && !parseStrategyState(memory.strategy)) {
+    memory.strategy = strategyInit;
+    memory.markModified('strategy');
+    changed = true;
+  }
   for (const entry of entries || []) {
     if (applyTurnToMemory(memory, entry)) changed = true;
   }
@@ -335,8 +355,8 @@ const updateSessionMemoryAfterTurns = async (sessionObjectId, entries, dbSession
 };
 
 /** Apply one turn to memory. Idempotent per `turnKey` (defaults to `${speaker}:${turnNumber}`). */
-const updateSessionMemoryAfterTurn = (sessionObjectId, entry, dbSession = null) =>
-  updateSessionMemoryAfterTurns(sessionObjectId, [entry], dbSession);
+const updateSessionMemoryAfterTurn = (sessionObjectId, entry, dbSession = null, opts = {}) =>
+  updateSessionMemoryAfterTurns(sessionObjectId, [entry], dbSession, opts);
 
 /**
  * Compact, bounded memory view for the turn-planner prompt.

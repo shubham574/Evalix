@@ -188,6 +188,10 @@ const liveTurnSchema = z.object({
   endedAt: z.iso.datetime().optional(),
 });
 
+const warmUpSchema = z.object({
+  transcriptText: z.string().trim().max(2000).default(''),
+});
+
 const voiceProviderSchema = z.object({
   voiceProvider: z.literal('LEGACY'),
   reason: z.string().trim().max(100).optional(),
@@ -228,6 +232,12 @@ candidateSessionRouter.post(
   uploadAudio.single('audio'),
   validate(submitTurnSchema),
   controller.submitCandidateTurn
+);
+candidateSessionRouter.post(
+  '/:sessionId/warm-up',
+  turnRateLimiter,
+  validate(warmUpSchema),
+  controller.warmUp
 );
 candidateSessionRouter.post(
   '/:sessionId/interrupt',
@@ -285,6 +295,7 @@ candidateSessionRouter.post(
 candidateSessionRouter.get('/:sessionId', controller.getSession);
 candidateSessionRouter.get('/:sessionId/transcript', controller.getTranscript);
 candidateSessionRouter.get('/:sessionId/progress', controller.getProgress);
+candidateSessionRouter.get('/:sessionId/strategy', controller.getStrategy);
 
 // 3. Internal Orchestrator / Module 6 endpoints
 const internalSessionRouter = express.Router();

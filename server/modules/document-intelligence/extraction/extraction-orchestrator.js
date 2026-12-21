@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const env = require('../../../config/env');
 const AppError = require('../../common/errors/AppError');
 const { withTransaction } = require('../../common/db/transaction');
+const { IntakeIntelligenceRun } = require('./intakeIntelligenceRun.model');
 const { InterviewIntake } = require('../../intake/interviewIntake.model');
 const { CandidateDocument } = require('../../documents/candidateDocument.model');
 const { TargetJobProfile } = require('../../job-profile/targetJobProfile.model');
@@ -86,8 +87,12 @@ const enqueueIntakeIntelligence = async (intakeId) => {
   }
 
   const jdSourceKind = jdDoc ? 'DOCUMENT' : 'TEXT';
-  const jdDocumentId = jdDoc ? String(jdDoc._id) : `TEXT_JD_${String(targetJob._id)}`;
   const jdChecksum = jdDoc ? jdDoc.checksum : sha256(targetJob.jobDescriptionText);
+  // Pasted text is keyed by its content (scoped to the user), not the target-job id, so pasting
+  // the same job description again reuses the cached extraction (audit P-9).
+  const jdDocumentId = jdDoc
+    ? String(jdDoc._id)
+    : `TEXT_JD_${sha256(String(intake.userId)).slice(0, 16)}_${jdChecksum.slice(0, 32)}`;
   const jobDescriptionSourceKey = jdDoc ? `doc:${jdDocumentId}:${jdChecksum}` : `text:${jdChecksum}`;
 
   const existingRun = await extractionRepo.findRunByVersions({
@@ -171,16 +176,32 @@ const enqueueIntakeIntelligence = async (intakeId) => {
  * Reconcile submitted READY_FOR_ANALYSIS intakes that have no extraction run yet
  * (recovers any lost in-memory events on startup or periodic sweep).
  */
-const reconcilePendingIntakes = async () => {
-  const pendingIntakes = await InterviewIntake.find({ status: 'READY_FOR_ANALYSIS' })
+const reconcilePendingIntakes = async ({
+  maxAgeMs = env.DOCUMENT_EXTRACTION_RECONCILE_MAX_AGE_MS,
+  batchSize = 50,
+  enqueue = (id) => enqueueIntakeIntelligence(id),
+} = {}) => {
+  // Audit P-7: previously the same 50 unsorted intakes were rescanned every sweep forever, and
+  // startup spent LLM calls on long-abandoned intakes. Now: newest first, only recent
+  // submissions, and only intakes that have no extraction run yet.
+  const since = new Date(Date.now() - maxAgeMs);
+  const candidates = await InterviewIntake.find({ status: 'READY_FOR_ANALYSIS', submittedAt: { $gte: since } })
+    .sort({ submittedAt: -1, _id: -1 })
     .select('_id')
-    .limit(50)
+    .limit(batchSize * 4)
     .lean();
+  if (candidates.length === 0) return 0;
+  const withRun = new Set(
+    (await IntakeIntelligenceRun.find({ intakeId: { $in: candidates.map((c) => c._id) } }).select('intakeId').lean()).map((r) =>
+      String(r.intakeId)
+    )
+  );
+  const pendingIntakes = candidates.filter((c) => !withRun.has(String(c._id))).slice(0, batchSize);
 
   let enqueuedCount = 0;
   for (const intake of pendingIntakes) {
     try {
-      const run = await enqueueIntakeIntelligence(intake._id);
+      const run = await enqueue(intake._id);
       if (run) enqueuedCount += 1;
     } catch (err) {
       logTelemetry('RECONCILE_INTAKE_FAILED', {

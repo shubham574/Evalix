@@ -141,8 +141,11 @@ const seedBlueprint = async (userId) => {
   return { intake };
 };
 
-/** Create + start a session. voiceMode GEMINI_LIVE skips server TTS for the opening. */
-const createStartedSession = async (headers = USER_A, voiceMode = 'GEMINI_LIVE') => {
+/**
+ * Create + start a session. voiceMode GEMINI_LIVE skips server TTS for the opening.
+ * The opening warm-up is marked done unless `keepWarmUp` is set, so tool tests start on a question.
+ */
+const createStartedSession = async (headers = USER_A, voiceMode = 'GEMINI_LIVE', { keepWarmUp = false } = {}) => {
   const { intake } = await seedBlueprint(headers['x-test-user-id']);
   const created = await request(app)
     .post(`/api/v1/interview-intakes/${intake._id}/interview-sessions`)
@@ -155,6 +158,9 @@ const createStartedSession = async (headers = USER_A, voiceMode = 'GEMINI_LIVE')
     .set(headers)
     .send({ consentGranted: true, voiceMode });
   assert.strictEqual(started.status, 200, JSON.stringify(started.body));
+  if (!keepWarmUp) {
+    await InterviewSession.updateOne({ sessionId }, { $set: { 'liveVoice.warmUpCompletedAt': new Date() } });
+  }
   return sessionId;
 };
 
@@ -233,9 +239,14 @@ describe('Gemini Live voice integration', () => {
       assert.ok(cfg.contextWindowCompression?.slidingWindow);
       assert.ok(cfg.sessionResumption);
       assert.strictEqual(cfg.realtimeInputConfig.activityHandling, 'START_OF_ACTIVITY_INTERRUPTS');
+      // Thinking pauses must not end the candidate's turn.
+      const vad = cfg.realtimeInputConfig.automaticActivityDetection;
+      assert.strictEqual(vad.endOfSpeechSensitivity, 'END_SENSITIVITY_LOW');
+      assert.ok(vad.silenceDurationMs >= 800);
       const names = cfg.tools[0].functionDeclarations.map((d) => d.name).sort();
       assert.deepStrictEqual(names, [
         'advance_question',
+        'begin_interview',
         'end_interview',
         'get_current_question',
         'pause_interview',
@@ -471,6 +482,96 @@ describe('Gemini Live voice integration', () => {
       assert.strictEqual(res.body.data.recorded, true);
       const unknown = await callTool(sessionId, 'i2', 'record_answer_insights', { questionId: 'q_db_1', summary: 'x' });
       assert.strictEqual(unknown.body.data.recorded, false);
+    });
+
+    it('feeds the same Interview Strategy Engine as text: insights count once and never move difficulty; follow-ups are registered', async () => {
+      const ins = { questionId: 'q_node_1', summary: 'Explained microtask ordering.', conceptsDiscussed: ['microtasks'], potentialMissingConcepts: ['nextTick'] };
+      assert.strictEqual((await callTool(sessionId, 's1', 'record_answer_insights', ins)).body.data.recorded, true);
+      assert.strictEqual((await callTool(sessionId, 's1', 'record_answer_insights', ins)).status, 200); // replayed call id
+      const fu = await callTool(sessionId, 's2', 'request_follow_up', {
+        questionId: 'q_node_1',
+        followUpText: 'Where does process.nextTick fit relative to promise callbacks?',
+        followUpType: 'DEEP_DIVE',
+      });
+      assert.strictEqual(fu.body.data.approved, true, JSON.stringify(fu.body));
+
+      const session = await loadSession(sessionId);
+      const { strategy } = await SessionMemory.findOne({ sessionId: session._id }).lean();
+      assert.ok(strategy, 'strategy state exists for Live sessions');
+      const touched = strategy.objectives.filter((o) => o.answerCount > 0);
+      assert.strictEqual(touched.length, 1);
+      assert.strictEqual(touched[0].answerCount, 1, 'replayed tool call is not counted twice');
+      assert.deepStrictEqual(touched[0].qualityCounts, { UNRATED: 1 });
+      assert.deepStrictEqual(strategy.difficulty.window, [], 'Live insights never change difficulty');
+      assert.strictEqual(strategy.dynamicQuestions.length, 1);
+      assert.strictEqual(strategy.dynamicQuestions[0].parentQuestionId, 'q_node_1');
+    });
+  });
+
+  // ------------------------------------------------------------------ opening warm-up
+  describe('opening warm-up', () => {
+    it('asks for an introduction first and keeps small talk out of question evidence', async () => {
+      const sessionId = await createStartedSession(USER_A, 'GEMINI_LIVE', { keepWarmUp: true });
+      assert.strictEqual((await issueToken(sessionId)).status, 200);
+      const instruction = tokenCalls.at(-1).config.liveConnectConstraints.config.systemInstruction.parts[0].text;
+      assert.match(instruction, /OPENING SEQUENCE/);
+      assert.match(instruction, /begin_interview/);
+
+      const cur = await callTool(sessionId, 'w0', 'get_current_question', {});
+      assert.strictEqual(cur.body.data.warmUpPending, true);
+
+      await postTurn(sessionId, { idempotencyKey: 'w-ai-1', speaker: 'AI', text: "Hi, I'm Shristi. How are you doing today?" });
+      await postTurn(sessionId, { idempotencyKey: 'w-c-1', speaker: 'CANDIDATE', text: "I'm good, a bit nervous." });
+      const small = await InterviewTurn.findOne({ idempotencyKey: 'w-c-1' }).lean();
+      assert.strictEqual(small.questionId, null);
+      const hello = await InterviewTurn.findOne({ idempotencyKey: 'w-ai-1' }).lean();
+      assert.strictEqual(hello.turnType, 'OPENING');
+      assert.strictEqual(hello.questionId, null);
+
+      // Small talk is not an answer: insights are refused during the warm-up.
+      const ins = await callTool(sessionId, 'w1', 'record_answer_insights', { questionId: 'q_node_1', summary: 'Said hello.' });
+      assert.strictEqual(ins.body.data.recorded, false);
+
+      const begin = await callTool(sessionId, 'w2', 'begin_interview', {});
+      assert.strictEqual(begin.status, 200);
+      assert.strictEqual(begin.body.data.approved, true);
+      assert.strictEqual(begin.body.data.activeQuestion.questionId, 'q_node_1');
+      assert.ok((await loadSession(sessionId)).liveVoice.warmUpCompletedAt);
+
+      await postTurn(sessionId, { idempotencyKey: 'w-ai-2', speaker: 'AI', text: 'Great. How does the event loop handle microtasks?' });
+      const ask = await InterviewTurn.findOne({ idempotencyKey: 'w-ai-2' }).lean();
+      assert.strictEqual(ask.turnType, 'CORE_QUESTION');
+      assert.strictEqual(ask.questionId, 'q_node_1');
+      await postTurn(sessionId, { idempotencyKey: 'w-c-2', speaker: 'CANDIDATE', text: 'Microtasks run first.' });
+      assert.strictEqual((await InterviewTurn.findOne({ idempotencyKey: 'w-c-2' }).lean()).questionId, 'q_node_1');
+    });
+
+    it('never skips the first question when the model forgets begin_interview', async () => {
+      const sessionId = await createStartedSession(USER_A, 'GEMINI_LIVE', { keepWarmUp: true });
+      await issueToken(sessionId);
+      const adv = await callTool(sessionId, 'a1', 'advance_question', { questionId: 'q_node_1', reason: 'answered' });
+      assert.strictEqual(adv.status, 200);
+      assert.strictEqual(adv.body.data.activeQuestion.questionId, 'q_node_1');
+      const session = await loadSession(sessionId);
+      assert.strictEqual(session.currentQuestionId, 'q_node_1');
+      assert.ok(session.liveVoice.warmUpCompletedAt);
+    });
+
+    it('caps the warm-up: after the turn budget, answers count toward the question', async () => {
+      const sessionId = await createStartedSession(USER_A, 'GEMINI_LIVE', { keepWarmUp: true });
+      await issueToken(sessionId);
+      for (let i = 0; i < env.GEMINI_LIVE_WARMUP_MAX_TURNS; i += 1) {
+        await postTurn(sessionId, { idempotencyKey: `cap-${i}`, speaker: 'CANDIDATE', text: `chat ${i}` });
+      }
+      await postTurn(sessionId, { idempotencyKey: 'cap-last', speaker: 'CANDIDATE', text: 'Microtasks run first.' });
+      assert.strictEqual((await InterviewTurn.findOne({ idempotencyKey: 'cap-last' }).lean()).questionId, 'q_node_1');
+    });
+
+    it('skips the opening sequence once the warm-up is done (reconnects, reloads)', async () => {
+      const sessionId = await createStartedSession();
+      await issueToken(sessionId);
+      const instruction = tokenCalls.at(-1).config.liveConnectConstraints.config.systemInstruction.parts[0].text;
+      assert.doesNotMatch(instruction, /OPENING SEQUENCE/);
     });
   });
 

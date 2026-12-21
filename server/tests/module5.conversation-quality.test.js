@@ -165,8 +165,8 @@ test('command detector: technical sentences containing command words are NOT com
   }
 });
 
-test('planner prompt v4 carries the exact last interviewer utterance and the ASR / mode rules', () => {
-  assert.equal(PROMPT_VERSION, 'module5.interviewer.v4');
+test('planner prompt v5 carries the exact last interviewer utterance and the ASR / mode rules', () => {
+  assert.equal(PROMPT_VERSION, 'module5.interviewer.v5');
   const sys = buildSystemInstruction();
   assert.match(sys, /speech recognition/);
   assert.match(sys, /FOCUSED_SKILL_PRACTICE/);

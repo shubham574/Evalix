@@ -1,4 +1,5 @@
 const os = require('os');
+const { withLeaseSignal } = require('../../common/jobs/lease-abort');
 const env = require('../../../config/env');
 const { LeasePollingWorker } = require('../../common/jobs/polling-worker');
 const jobRepo = require('./decision-intelligence-job.repository');
@@ -64,7 +65,7 @@ class DecisionIntelligenceWorker extends LeasePollingWorker {
       pollIntervalMs,
       enabled: env.DECISION_INTELLIGENCE_ENABLED,
       claim: (args) => jobRepo.claimNextJob(args),
-      process: (job) => processDecisionIntelligenceJob(job, { llmProvider: this.llmProvider }),
+      process: (job, { signal } = {}) => processDecisionIntelligenceJob(job, { llmProvider: withLeaseSignal(this.llmProvider, signal) }),
       renew: (job, ms) => jobRepo.renewJobLease(job, ms),
       recover: () => jobRepo.recoverExpiredLeases(),
     });

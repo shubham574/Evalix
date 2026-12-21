@@ -123,6 +123,8 @@ const turnDecisionSchema = z.object({
   targetStageId: z.string().max(80).nullable().optional(),
   referencedClaimIds: shortStringArray(5, 40),
   difficultyAdjustment: z.preprocess(upper, z.enum(DIFFICULTY_ADJUSTMENTS)).catch('SAME').default('SAME'),
+  // The concept a follow-up probes (Interview Strategy Engine: dynamic follow-up registry).
+  focusConcept: z.string().max(120).nullable().optional().catch(null),
 });
 
 const memoryUpdatesSchema = z
@@ -212,6 +214,7 @@ const turnPlanToDecision = (plan) => ({
   recommendedNextStageId: plan.decision.targetStageId || null,
   referencedClaimIds: plan.decision.referencedClaimIds || [],
   difficultyAdjustment: plan.decision.difficultyAdjustment || 'SAME',
+  focusConcept: plan.decision.focusConcept || null,
   intent: plan.intent,
   answerUnderstanding: plan.answerUnderstanding,
   candidateClaims: plan.memoryUpdates.candidateClaims || [],

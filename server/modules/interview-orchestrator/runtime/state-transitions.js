@@ -29,6 +29,9 @@ const applyAdaptiveAction = ({
   nextQuestionCandidate,
   spokenResponse = '',
   now = new Date(),
+  // Picks the first question of a newly entered stage. Defaults to blueprint order; the
+  // Interview Strategy Engine passes its ranked selector (same eligibility, same stage).
+  selectQuestionForStage = null,
 }) => {
   const result = {
     aiTurnType: 'CORE_QUESTION',
@@ -62,7 +65,9 @@ const applyAdaptiveAction = ({
     } else {
       result.stageTransitioned = true;
       result.nextActiveStageId = adv.nextStage.stageId;
-      const firstInNext = getNextUnaskedQuestion(session, internalBlueprint, result.nextActiveStageId);
+      const firstInNext = selectQuestionForStage
+        ? selectQuestionForStage(result.nextActiveStageId)
+        : getNextUnaskedQuestion(session, internalBlueprint, result.nextActiveStageId);
       if (firstInNext) {
         markQuestionAsked(session, firstInNext);
         result.nextActiveQuestion = firstInNext;

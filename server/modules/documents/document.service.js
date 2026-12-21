@@ -31,23 +31,17 @@ const toPublicDocumentDTO = (doc) => {
 };
 
 /**
- * Validate, deduplicate, store privately, and persist document metadata.
- * Ensures storage cleanup if DB persistence fails, and temp cleanup on any failure.
+ * Phase 1, OUTSIDE any database transaction (audit P-8): validate the upload, malware-scan it
+ * and store the bytes under a fresh private key. Slow file I/O and the scan no longer hold a
+ * transaction open (which also serialised parallel uploads), and a transaction retry can no
+ * longer re-read a temp file that the first attempt already moved.
+ * Always consumes the temp file. On failure nothing is left behind.
  */
-const storeCandidateDocument = async ({
-  candidateProfileId,
-  userId,
-  documentType,
-  file,
-  session = null,
-}) => {
+const prepareCandidateDocument = async ({ candidateProfileId, documentType, file }) => {
   if (!file) {
     throw new AppError(400, `No ${documentType.toLowerCase()} file uploaded`, 'DOCUMENT_REQUIRED');
   }
-
   const storageAdapter = getStorageAdapter();
-  let storedKey = null;
-
   try {
     const { sanitizedName, ext, checksum } = await validateUploadedDocument({
       filePath: file.path,
@@ -64,70 +58,117 @@ const storeCandidateDocument = async ({
       securityStatus = 'MALWARE_SCANNED_CLEAN';
     }
 
-    // Idempotent retry check: if identical file was already uploaded for this candidate & type, reuse it
-    const existing = await documentRepo.findByChecksum(
-      { candidateProfileId, documentType, checksum },
-      session
-    );
-    if (existing) {
-      // The record may outlive its file on ephemeral disks (redeploy/restart). If the bytes are
-      // gone, restore them from this (identical, freshly scanned) upload instead of reusing a dangling record.
-      if (!(await storageAdapter.exists(existing.storageKey))) {
-        await storageAdapter.putFromTempFile(file.path, existing.storageKey);
-      } else {
-        await cleanupTempFile(file.path);
-      }
-      if (
-        securityStatus === 'MALWARE_SCANNED_CLEAN' &&
-        existing.securityStatus !== 'MALWARE_SCANNED_CLEAN' &&
-        existing.securityStatus !== 'QUARANTINED'
-      ) {
-        // Same bytes, now verified clean: upgrade the earlier unscanned record.
-        const upgraded = await documentRepo.markSecurityStatus(existing._id, securityStatus, session);
-        return { document: upgraded || existing, deduplicated: true };
-      }
-      return { document: existing, deduplicated: true };
-    }
-
     const storedFilename = `${crypto.randomUUID()}${ext}`;
     const storageKey = `${String(candidateProfileId)}/${documentType.toLowerCase()}/${storedFilename}`;
-
     await storageAdapter.putFromTempFile(file.path, storageKey);
-    storedKey = storageKey;
-
-    const retentionExpiresAt = new Date(
-      Date.now() + env.DOCUMENT_RETENTION_DAYS * 24 * 60 * 60 * 1000
-    );
-
-    const doc = await documentRepo.createDocument(
-      {
-        candidateProfileId,
-        userId,
-        documentType,
-        originalFilename: sanitizedName,
-        storedFilename,
-        mimeType: file.mimetype,
-        fileSize: file.size,
-        storageProvider: storageAdapter.provider,
-        storageKey,
-        checksum,
-        uploadStatus: 'VALIDATED',
-        processingStatus: 'PENDING_ANALYSIS',
-        securityStatus,
-        retentionExpiresAt,
-      },
-      session
-    );
-
-    return { document: doc, deduplicated: false };
+    return {
+      documentType,
+      sanitizedName,
+      checksum,
+      securityStatus,
+      storedFilename,
+      storageKey,
+      mimeType: file.mimetype,
+      fileSize: file.size,
+      storageProvider: storageAdapter.provider,
+    };
   } catch (err) {
-    // Transactional storage cleanup if DB persistence or later step failed after moving file
-    if (storedKey) {
-      await storageAdapter.deleteObject(storedKey);
-    }
     await cleanupTempFile(file.path);
     throw err;
   }
+};
+
+/**
+ * Phase 2, INSIDE the caller's transaction: database work only (safe to retry). Reuses an
+ * identical earlier upload (pointing it at the fresh bytes if its own file was lost, e.g. on an
+ * ephemeral disk); otherwise records the new document. Returns `unusedStorageKey` when the
+ * freshly stored object is not referenced, for the caller to delete after commit.
+ */
+const persistPreparedDocument = async ({ candidateProfileId, userId, prepared, session = null }) => {
+  const storageAdapter = getStorageAdapter();
+  const existing = await documentRepo.findByChecksum(
+    { candidateProfileId, documentType: prepared.documentType, checksum: prepared.checksum },
+    session
+  );
+  if (existing) {
+    let doc = existing;
+    let unusedStorageKey = prepared.storageKey;
+    if (!(await storageAdapter.exists(existing.storageKey))) {
+      doc = (await documentRepo.setStorageKey(existing._id, prepared.storageKey, session)) || existing;
+      unusedStorageKey = null;
+    }
+    if (
+      prepared.securityStatus === 'MALWARE_SCANNED_CLEAN' &&
+      existing.securityStatus !== 'MALWARE_SCANNED_CLEAN' &&
+      existing.securityStatus !== 'QUARANTINED'
+    ) {
+      // Same bytes, now verified clean: upgrade the earlier unscanned record.
+      doc = (await documentRepo.markSecurityStatus(existing._id, prepared.securityStatus, session)) || doc;
+    }
+    return { document: doc, deduplicated: true, unusedStorageKey };
+  }
+
+  const retentionExpiresAt = new Date(Date.now() + env.DOCUMENT_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+  const doc = await documentRepo.createDocument(
+    {
+      candidateProfileId,
+      userId,
+      documentType: prepared.documentType,
+      originalFilename: prepared.sanitizedName,
+      storedFilename: prepared.storedFilename,
+      mimeType: prepared.mimeType,
+      fileSize: prepared.fileSize,
+      storageProvider: prepared.storageProvider,
+      storageKey: prepared.storageKey,
+      checksum: prepared.checksum,
+      uploadStatus: 'VALIDATED',
+      processingStatus: 'PENDING_ANALYSIS',
+      securityStatus: prepared.securityStatus,
+      retentionExpiresAt,
+    },
+    session
+  );
+  return { document: doc, deduplicated: false, unusedStorageKey: null };
+};
+
+/** Delete a prepared object that no committed record references (best effort). */
+const discardStoredObject = async (storageKey) => {
+  if (!storageKey) return;
+  await getStorageAdapter()
+    .deleteObject(storageKey)
+    .catch(() => {});
+};
+
+/**
+ * Run phase 1, then `persist(prepared)` (typically a transaction calling
+ * persistPreparedDocument plus the caller's own writes), then clean up: the fresh object is
+ * deleted if the transaction failed or did not reference it.
+ */
+const storeAndPersistDocument = async ({ candidateProfileId, documentType, file, persist }) => {
+  const prepared = await prepareCandidateDocument({ candidateProfileId, documentType, file });
+  let result;
+  try {
+    result = await persist(prepared);
+  } catch (err) {
+    await discardStoredObject(prepared.storageKey);
+    throw err;
+  }
+  await discardStoredObject(result?.unusedStorageKey);
+  return result;
+};
+
+/**
+ * Validate, deduplicate, store privately, and persist document metadata (single call).
+ * Kept for callers without their own transaction; prefer storeAndPersistDocument.
+ */
+const storeCandidateDocument = async ({ candidateProfileId, userId, documentType, file, session = null }) => {
+  const { document, deduplicated } = await storeAndPersistDocument({
+    candidateProfileId,
+    documentType,
+    file,
+    persist: (prepared) => persistPreparedDocument({ candidateProfileId, userId, prepared, session }),
+  });
+  return { document, deduplicated };
 };
 
 /**
@@ -193,6 +234,9 @@ const deleteDocument = async ({ documentId, userId }) => {
 module.exports = {
   toPublicDocumentDTO,
   storeCandidateDocument,
+  prepareCandidateDocument,
+  persistPreparedDocument,
+  storeAndPersistDocument,
   getSignedDownloadUrl,
   getDocumentStream,
   deleteDocument,

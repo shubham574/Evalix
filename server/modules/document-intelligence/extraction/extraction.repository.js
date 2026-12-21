@@ -1,17 +1,22 @@
 const { DocumentExtraction } = require('./documentExtraction.model');
 const { IntakeIntelligenceRun } = require('./intakeIntelligenceRun.model');
 
+const USABLE_EXTRACTION_STATUSES = ['COMPLETED', 'COMPLETED_WITH_WARNINGS'];
+
 const findExtractionByIdempotency = async ({
   documentId,
   documentChecksum,
   extractorVersion,
   schemaVersion,
 }) => {
+  // Only usable results are cache hits (audit P-6): a cached OCR_REQUIRED / FAILED / PARTIAL
+  // result used to count as a hit, mark the job COMPLETED, and fail analysis later with a 409.
   return DocumentExtraction.findOne({
     documentId: String(documentId),
     documentChecksum,
     extractorVersion,
     schemaVersion,
+    extractionStatus: { $in: USABLE_EXTRACTION_STATUSES },
   }).exec();
 };
 
@@ -81,6 +86,7 @@ const updateRun = async (runId, updates) => {
 
 module.exports = {
   findExtractionByIdempotency,
+  USABLE_EXTRACTION_STATUSES,
   upsertExtraction,
   findExtractionByIdAndUser,
   findRunByVersions,

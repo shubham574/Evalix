@@ -144,6 +144,9 @@ const interviewSessionSchema = new mongoose.Schema(
       // (e.g. FOLLOW_UP after request_follow_up). Consumed when that AI turn is persisted.
       pendingAiTurn: { type: mongoose.Schema.Types.Mixed, default: null },
       completionPending: { type: Boolean, default: false },
+      // Set when the opening warm-up (introduction + small talk) ends and the first interview
+      // question is asked. Until then transcript turns are not attributed to any question.
+      warmUpCompletedAt: { type: Date, default: null },
     },
     consentRequired: {
       type: Boolean,

@@ -10,6 +10,7 @@ const {
   toInternalOrchestratorBlueprint,
 } = require('../../interview-blueprint/serializers/blueprint.serializer');
 const InterviewSession = require('../session/interviewSession.model');
+const { createWarmUpService } = require('../conversation/warm-up.service');
 const InterviewTurn = require('../turns/interviewTurn.model');
 const InterviewEvent = require('../events/interviewEvent.model');
 const SessionMemory = require('../memory/sessionMemory.model');
@@ -64,6 +65,8 @@ const { CandidateJobAnalysis } = require('../../candidate-intelligence/analysis/
 const { buildCandidateContext } = require('../context/candidate-context-builder');
 const { createAnswerClassifier } = require('../conversation/answer-classifier');
 const contextCache = require('../context/session-context-cache');
+const strategyEngine = require('../../interview-strategy/strategy.service');
+const { levelOf } = require('../../interview-strategy/strategy-state.schema');
 const candidateMemory = require('../../candidate-memory');
 const { startTimer } = require('../../common/observability/metrics');
 const { applyAdaptiveAction, progressionUpdateFields } = require('./state-transitions');
@@ -129,6 +132,25 @@ const createInterviewRuntimeService = ({
   turnEngine = env.INTERVIEW_TURN_ENGINE,
 } = {}) => {
   const interviewerAgent = createInterviewerAgent({ llmProvider });
+  // Opening small talk for standard voice (never stored as a turn; see warm-up.service).
+  let warmUpService = null;
+  const getWarmUpService = () => {
+    if (!warmUpService) {
+      warmUpService = createWarmUpService({
+        llmProvider,
+        loadAuthorizedSession: (sessionId, userId) => loadAuthorizedSession(sessionId, userId),
+        loadFirstQuestionText: async (session) => {
+          const doc = await InterviewBlueprint.findById(session.blueprintId);
+          if (!doc) return null;
+          const blueprint = getEffectiveBlueprintForSession(session, toInternalOrchestratorBlueprint(doc));
+          const q = findQuestionById(blueprint, session.currentQuestionId);
+          return q ? q.prompt || q.questionText || null : null;
+        },
+      });
+    }
+    return warmUpService;
+  };
+  const warmUp = (args) => getWarmUpService().warmUp(args);
   const sttAdapter = createSttAdapter({ sttProvider });
   const ttsAdapter = createTtsAdapter({ ttsProvider });
   const classifier = { ...createAnswerClassifier(), ...(answerClassifier || {}) };
@@ -159,6 +181,27 @@ const createInterviewRuntimeService = ({
       }
     );
     return res.modifiedCount === 1;
+  };
+
+  /**
+   * Keep the turn lock alive while a long turn runs (slow LLM retries + speech synthesis can
+   * exceed TURN_LOCK_MS; audit M5-12). Renews every third of the lock window; stops on its own
+   * if the lock is no longer ours. Returns a stop function.
+   */
+  const startTurnLockHeartbeat = (sessionObjectId, key) => {
+    const lockMs = env.INTERVIEW_ORCHESTRATOR_TURN_LOCK_MS;
+    const timer = setInterval(() => {
+      InterviewSession.updateOne(
+        { _id: sessionObjectId, 'turnLock.key': key },
+        { $set: { 'turnLock.expiresAt': new Date(Date.now() + lockMs) } }
+      )
+        .then((res) => {
+          if (res.matchedCount === 0) clearInterval(timer);
+        })
+        .catch(() => {});
+    }, Math.max(1000, Math.floor(lockMs / 3)));
+    if (typeof timer.unref === 'function') timer.unref();
+    return () => clearInterval(timer);
   };
 
   const releaseTurnLock = async (sessionObjectId, key) => {
@@ -452,7 +495,14 @@ const createInterviewRuntimeService = ({
         ? await InterviewSession.create([sessionDoc], { session: dbSession })
         : [await InterviewSession.create(sessionDoc)];
 
-      await initializeSessionMemory(session, effectiveBlueprint, dbSession, { candidateContext: sessionCandidateContext, longTermContext });
+      await initializeSessionMemory(session, effectiveBlueprint, dbSession, {
+        candidateContext: sessionCandidateContext,
+        longTermContext,
+        // Interview Strategy Engine: objectives, difficulty and time reserve for this session.
+        strategy: strategyEngine.isEnabled()
+          ? strategyEngine.initializeStrategy({ session, blueprint: effectiveBlueprint, candidateContext: sessionCandidateContext, longTermContext })
+          : null,
+      });
 
       const events = [
         {
@@ -529,9 +579,24 @@ const createInterviewRuntimeService = ({
     const now = new Date();
 
     let currentStage = getCurrentStage(session);
-    let firstQuestion = currentStage
-      ? getNextUnaskedQuestion(session, internalBlueprint, currentStage.stageId)
-      : internalBlueprint.questionPlan?.[0] || null;
+    // Interview Strategy Engine picks the opening question inside the first stage (blueprint
+    // order when disabled, in guided practice, or when nothing distinguishes the questions).
+    const startMemory = strategyEngine.isEnabled() ? await SessionMemory.findOne({ sessionId: session._id }).lean() : null;
+    const { state: startStrategy, recovered: startStrategyRecovered } = await strategyEngine.loadStrategyState({
+      session,
+      blueprint: internalBlueprint,
+      memory: startMemory,
+      loadTurns: null,
+    });
+    const startPlan = strategyEngine.planTurn({
+      session,
+      blueprint: internalBlueprint,
+      state: startStrategy,
+      timeSnapshot: getTimeSnapshot(session, now),
+      currentQuestion: null,
+      followUpPolicy: null,
+    });
+    let firstQuestion = currentStage ? startPlan.nextQuestion : internalBlueprint.questionPlan?.[0] || null;
 
     // Guided practice works question by question (/attempts, /hint, /continue) and has no
     // conversational turn to leave an introduction stage, so a question-less first stage
@@ -672,8 +737,19 @@ const createInterviewRuntimeService = ({
           competencyId: getQuestionCompetencyId(firstQuestion),
           spokenText: openingText,
           isCoreQuestion: Boolean(firstQuestion),
+          strategyEvent: startPlan.enabled
+            ? {
+                kind: 'ACTION',
+                action: 'START',
+                questionId: firstQuestion?.questionId || null,
+                competencyId: getQuestionCompetencyId(firstQuestion),
+                isNewCoreQuestion: Boolean(firstQuestion),
+                plan: firstQuestion && startPlan.plan?.selectedQuestionId === firstQuestion.questionId ? startPlan.plan : null,
+              }
+            : null,
         },
-        dbSession
+        dbSession,
+        { strategyInit: startStrategyRecovered ? startStrategy : null }
       );
 
       const events = [
@@ -973,7 +1049,8 @@ const createInterviewRuntimeService = ({
 
     // Acquire the per-session processing lock. A duplicate submission of the SAME turn waits
     // for the in-flight one and replays it; a DIFFERENT concurrent turn is rejected (409).
-    const lockDeadline = Date.now() + env.INTERVIEW_ORCHESTRATOR_TURN_LOCK_MS;
+    // A same-turn duplicate keeps waiting while the original renews its lock, up to a cap.
+    const lockDeadline = Date.now() + 3 * env.INTERVIEW_ORCHESTRATOR_TURN_LOCK_MS;
     let lockAcquired = await acquireTurnLock(session._id, idempotencyKey);
     while (!lockAcquired) {
       const inFlight = await InterviewSession.findById(session._id).select('turnLock').lean();
@@ -992,6 +1069,7 @@ const createInterviewRuntimeService = ({
       lockAcquired = await acquireTurnLock(session._id, idempotencyKey);
     }
 
+    const stopLockHeartbeat = startTurnLockHeartbeat(session._id, idempotencyKey);
     try {
       // Re-check after acquiring the lock: the same turn may have committed meanwhile.
       const committed = await InterviewTurn.findOne({ sessionId: session._id, idempotencyKey });
@@ -1022,6 +1100,7 @@ const createInterviewRuntimeService = ({
       stopTotalTimer({ sessionId: session.sessionId, outcome: 'error' });
       throw err;
     } finally {
+      stopLockHeartbeat();
       await releaseTurnLock(session._id, idempotencyKey);
     }
   };
@@ -1217,13 +1296,31 @@ const createInterviewRuntimeService = ({
 
     const currentStage = getCurrentStage(session);
     const currentQuestion = findQuestionById(internalBlueprint, session.currentQuestionId);
-    const nextQuestionCandidate = currentStage
-      ? getNextUnaskedQuestion(session, internalBlueprint, currentStage.stageId)
-      : null;
     const nextStageInfo = getNextStage(session);
     const nextStageCandidate = nextStageInfo?.stage || null;
-    const followUpPolicy = getFollowUpPolicy(internalBlueprint, currentQuestion?.questionId);
     const timeSnapshot = getTimeSnapshot(session, now);
+
+    // Interview Strategy Engine (deterministic, no LLM): chooses the next core question inside
+    // the current stage, caps follow-ups under time pressure and briefs the planner. Its state
+    // came with working memory (Redis or Mongo); sessions predating it are recovered from turns.
+    const stopStrategyTimer = startTimer('interview.turn.strategy', { sessionId: session.sessionId });
+    const strategyLoad = await strategyEngine.loadStrategyState({
+      session,
+      blueprint: internalBlueprint,
+      memory,
+      loadTurns: () => InterviewTurn.find({ sessionId: session._id }).sort({ turnNumber: 1 }).lean(),
+    });
+    const strategyTurn = strategyEngine.planTurn({
+      session,
+      blueprint: internalBlueprint,
+      state: strategyLoad.state,
+      timeSnapshot,
+      currentQuestion,
+      followUpPolicy: getFollowUpPolicy(internalBlueprint, currentQuestion?.questionId),
+    });
+    stopStrategyTimer({ enabled: strategyTurn.enabled, recovered: strategyLoad.recovered });
+    let nextQuestionCandidate = currentStage ? strategyTurn.nextQuestion : null;
+    const followUpPolicy = strategyTurn.followUpPolicy;
 
     const candidateContext = buildCandidateContext({ session, internalBlueprint, analysisDoc });
 
@@ -1261,10 +1358,26 @@ const createInterviewRuntimeService = ({
       previousFollowUps,
       candidateTranscript: sttResult.transcript,
       candidateContext,
+      strategyBrief: strategyTurn.brief,
       requestId: idempotencyKey,
       signal,
     });
     stopDecisionTimer({ action: resolved.action, outcome: resolved.fallbackUsed ? 'fallback' : 'ok' });
+
+    // At a strategy checkpoint Shristi may pick one of the engine's top allowed questions
+    // (same stage, same eligibility); anything else keeps the engine's choice.
+    let plannerOverride = false;
+    if (resolved.action === 'MOVE_NEXT_QUESTION' && !resolved.fallbackUsed) {
+      const target = strategyEngine.resolvePlannerTarget({
+        strategyTurn,
+        proposedQuestionId: resolved.recommendedNextQuestionId,
+        blueprint: internalBlueprint,
+      });
+      if (target.overridden) {
+        nextQuestionCandidate = target.question;
+        plannerOverride = true;
+      }
+    }
 
     if (agentResult?.aborted || signal?.aborted) {
       throw new ApiError(409, 'Turn processing was cancelled by the client', 'TURN_CANCELLED');
@@ -1297,6 +1410,7 @@ const createInterviewRuntimeService = ({
       nextQuestionCandidate,
       spokenResponse: resolved.spokenResponse,
       now,
+      selectQuestionForStage: strategyTurn.selectForStage,
     });
     resolved.spokenResponse = transition.spokenResponse;
     const {
@@ -1416,6 +1530,23 @@ const createInterviewRuntimeService = ({
             referencedClaimIds: resolved.referencedClaimIds || [],
             difficultyAdjustment: resolved.difficultyAdjustment || null,
             allowedActions,
+            strategy: strategyTurn.plan
+              ? {
+                  objective: strategyTurn.plan.objective,
+                  reasonCode: strategyTurn.plan.reasonCode,
+                  selectedQuestionId: strategyTurn.plan.selectedQuestionId,
+                  askedQuestionId: isNewCoreQuestion ? nextActiveQuestion?.questionId || null : null,
+                  reordered: strategyTurn.plan.reordered,
+                  plannerOverride,
+                  allowedQuestionIds: strategyTurn.plan.allowedQuestionIds,
+                  ranking: strategyTurn.plan.ranking.slice(0, 3),
+                  rejected: strategyTurn.plan.rejected,
+                  recommendedDifficulty: strategyTurn.plan.recommendedDifficulty,
+                  followUpAllowance: strategyTurn.plan.followUpAllowance,
+                  timePressure: strategyTurn.plan.timePressure,
+                  focusConcept: resolved.focusConcept || null,
+                }
+              : null,
           },
           llmMetadata: agentResult.llmMetadata,
           startedAt: now,
@@ -1445,6 +1576,20 @@ const createInterviewRuntimeService = ({
           intent: resolved.intent || null,
           answerUnderstanding: resolved.answerUnderstanding || null,
           difficultyAdjustment: resolved.difficultyAdjustment || null,
+          strategyEvent: strategyTurn.enabled
+            ? {
+                kind: 'EVIDENCE',
+                questionId: currentQuestion?.questionId || null,
+                competencyId: getQuestionCompetencyId(currentQuestion),
+                intent: resolved.intent || null,
+                answerUnderstanding: resolved.answerUnderstanding || null,
+                transcriptStatus: sttResult.transcriptStatus,
+                source: 'PLANNER',
+                plannerHint: resolved.difficultyAdjustment || null,
+                questionLevel: currentQuestion ? levelOf(currentQuestion.difficulty) : null,
+                candidateClaims: resolved.candidateClaims || [],
+              }
+            : null,
         },
         {
           turnNumber: aiTurnNumber,
@@ -1457,9 +1602,35 @@ const createInterviewRuntimeService = ({
           isFollowUp,
           followUpType: resolved.followUpType,
           isCoreQuestion: isNewCoreQuestion,
+          strategyEvent: strategyTurn.enabled
+            ? {
+                kind: 'ACTION',
+                action: resolved.action,
+                questionId: nextActiveQuestion?.questionId || null,
+                competencyId: getQuestionCompetencyId(isFollowUp ? currentQuestion : nextActiveQuestion),
+                isFollowUp,
+                parentQuestionId: isFollowUp ? currentQuestion?.questionId || null : null,
+                followUpType: resolved.followUpType,
+                focusConcept: resolved.focusConcept || null,
+                evaluationRubricId: isFollowUp ? currentQuestion?.evaluationRubricId || null : null,
+                text: resolved.spokenResponse,
+                isNewCoreQuestion,
+                plan: isNewCoreQuestion
+                  ? stageTransitioned
+                    ? strategyTurn.stagePlans[nextActiveStageId] || null
+                    : { ...strategyTurn.plan, selectedQuestionId: nextActiveQuestion?.questionId || null, reasonCode: plannerOverride ? 'PLANNER_CHOICE_AT_CHECKPOINT' : strategyTurn.plan?.reasonCode }
+                  : null,
+                nextPlan: strategyTurn.plan,
+                stageChanged: stageTransitioned,
+                stageId: nextActiveStageId,
+                timeSnapshot,
+                sessionWillComplete,
+              }
+            : null,
         },
         ],
-        dbSession
+        dbSession,
+        { strategyInit: strategyLoad.recovered ? strategyLoad.state : null }
       );
 
       const eventsToCreate = [
@@ -1643,6 +1814,14 @@ const createInterviewRuntimeService = ({
     return { session, timeSnapshot };
   };
 
+  /** Candidate-safe interview strategy view (owner only). No weights, scores or rubrics. */
+  const getStrategy = async ({ sessionId, userId }) => {
+    const session = await loadAuthorizedSession(sessionId, userId);
+    const { memory } = await candidateMemory.getWorkingMemory(session);
+    const { parseStrategyState } = require('../../interview-strategy/strategy-state.schema');
+    return { session, strategy: strategyEngine.toCandidateView(parseStrategyState(memory?.strategy)) };
+  };
+
   const getInternalContext = async ({ sessionId }) => {
     const session = await loadAuthorizedSession(sessionId, null, { bypassOwnership: true });
     const [memory, turns, events] = await Promise.all([
@@ -1663,9 +1842,11 @@ const createInterviewRuntimeService = ({
     retryTurnTts,
     handleInterruption,
     loadAuthorizedSession,
+    warmUp,
     getSession,
     getTranscript,
     getProgress,
+    getStrategy,
     getInternalContext,
     sttAdapter,
   };

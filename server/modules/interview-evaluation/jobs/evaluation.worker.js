@@ -1,4 +1,5 @@
 const os = require('os');
+const { withLeaseSignal } = require('../../common/jobs/lease-abort');
 const env = require('../../../config/env');
 const { LeasePollingWorker } = require('../../common/jobs/polling-worker');
 const jobRepo = require('./evaluation-job.repository');
@@ -290,7 +291,7 @@ class EvaluationWorker extends LeasePollingWorker {
       pollIntervalMs,
       enabled: env.INTERVIEW_EVALUATION_ENABLED,
       claim: (args) => jobRepo.claimNextJob(args),
-      process: (job) => processEvaluationJob(job, { llmProvider: this.llmProvider }),
+      process: (job, { signal } = {}) => processEvaluationJob(job, { llmProvider: withLeaseSignal(this.llmProvider, signal) }),
       renew: (job, ms) => jobRepo.renewJobLease(job, ms),
       // Fail exhausted leases, then consume new INTERVIEW_SESSION_COMPLETED outbox events.
       // Previously the outbox was only read once at startup, so sessions completed while the
