@@ -1167,12 +1167,17 @@ const LiveInterview = () => {
     let voiceMode = 'LEGACY';
     let liveDisclosure = null;
     if (voiceEngine === 'GEMINI_LIVE') {
-      const voiceConfig = await evalixV1.getVoiceConfig(created.sessionId).catch(() => null);
+      const voiceConfig = await evalixV1.getVoiceConfig(created.sessionId).catch((err) => {
+        console.warn('[live] voice-config request failed:', err?.message || err);
+        return null;
+      });
       if (voiceConfig?.liveAvailable) {
         voiceMode = 'GEMINI_LIVE';
         liveDisclosure = voiceConfig.disclosure;
       } else {
-        toast('Live voice is not available for this session; using standard voice.');
+        const reason = voiceConfig?.unavailableReason || 'VOICE_CONFIG_UNREACHABLE';
+        console.warn(`[live] Gemini Live unavailable: ${reason}`);
+        toast(`Live voice is not available for this session (${reason}); using standard voice.`);
       }
     }
     const started = await evalixV1.startSession(created.sessionId, true, voiceMode);

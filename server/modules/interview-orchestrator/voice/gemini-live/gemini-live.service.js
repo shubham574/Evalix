@@ -190,6 +190,7 @@ const createGeminiLiveService = ({ runtime, tokenClientFactory = defaultTokenCli
       });
     } catch (err) {
       stop({ outcome: 'provider_error' });
+      console.error(`[gemini-live] Token mint failed for ${session.sessionId}: ${err?.message || err}`);
       throw new ApiError(502, 'Could not start a Live voice connection. Please try again or use standard voice.', 'LIVE_TOKEN_FAILED');
     }
     if (!token?.name) {
