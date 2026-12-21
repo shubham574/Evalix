@@ -14,6 +14,7 @@ const { buildCandidateContext } = require('../../context/candidate-context-build
 const { computeAllowedActions } = require('../../adaptive/adaptive-engine');
 const strategyEngine = require('../../../interview-strategy/strategy.service');
 const InterviewTurn = require('../../turns/interviewTurn.model');
+const env = require('../../../../config/env');
 
 const competencyName = (blueprint, competencyId) => {
   const comp = (blueprint.competencies || []).find((c) => c.competencyId === competencyId);
@@ -100,8 +101,26 @@ const publicQuestionView = (blueprint, question, session) => {
  * Minimal, bounded, PII-light context for the Live system instruction. It is locked into the
  * ephemeral token server-side and never sent to the browser.
  */
+/**
+ * Is the opening warm-up (introduction + small talk) still running? It ends when Shristi calls
+ * begin_interview, and is force-ended once the candidate has answered a question, the plan has
+ * moved past the first question, or the warm-up has used its turn budget (guardrail).
+ */
+const getWarmUpStatus = async (session) => {
+  if (session.liveVoice?.warmUpCompletedAt) return { active: false, turns: 0 };
+  if (session.practiceMode === 'GUIDED_PRACTICE' || Number(session.currentQuestionIndex || 0) > 0) {
+    return { active: false, turns: 0 };
+  }
+  const [answered, turns] = await Promise.all([
+    InterviewTurn.exists({ sessionId: session._id, speaker: 'CANDIDATE', questionId: { $ne: null } }),
+    InterviewTurn.countDocuments({ sessionId: session._id, speaker: 'CANDIDATE', questionId: null }),
+  ]);
+  return { active: !answered && turns < env.GEMINI_LIVE_WARMUP_MAX_TURNS, turns };
+};
+
 const buildLiveContext = async (session, now = new Date()) => {
   const state = await loadLiveState(session, now);
+  const warmUp = await getWarmUpStatus(session);
   const { internalBlueprint, currentStage, currentQuestion, followUpPolicy, timeSnapshot } = state;
 
   let analysisDoc = null;
@@ -138,6 +157,7 @@ const buildLiveContext = async (session, now = new Date()) => {
         mode: session.practiceMode || 'REALISTIC_MOCK',
         targetRole: session.targetRole,
         seniorityLevel: session.seniorityLevel,
+        warmUpPending: warmUp.active,
         totalDurationSeconds: timeSnapshot.totalDurationSeconds,
         remainingSeconds: timeSnapshot.remainingSessionSeconds,
         currentStage: currentStage ? { stageId: currentStage.stageId, title: currentStage.title || currentStage.stageName } : null,
@@ -174,6 +194,7 @@ const buildLiveContext = async (session, now = new Date()) => {
 module.exports = {
   loadLiveState,
   buildLiveContext,
+  getWarmUpStatus,
   publicQuestionView,
   questionText,
 };

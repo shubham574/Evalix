@@ -10,6 +10,7 @@ const {
   toInternalOrchestratorBlueprint,
 } = require('../../interview-blueprint/serializers/blueprint.serializer');
 const InterviewSession = require('../session/interviewSession.model');
+const { createWarmUpService } = require('../conversation/warm-up.service');
 const InterviewTurn = require('../turns/interviewTurn.model');
 const InterviewEvent = require('../events/interviewEvent.model');
 const SessionMemory = require('../memory/sessionMemory.model');
@@ -131,6 +132,25 @@ const createInterviewRuntimeService = ({
   turnEngine = env.INTERVIEW_TURN_ENGINE,
 } = {}) => {
   const interviewerAgent = createInterviewerAgent({ llmProvider });
+  // Opening small talk for standard voice (never stored as a turn; see warm-up.service).
+  let warmUpService = null;
+  const getWarmUpService = () => {
+    if (!warmUpService) {
+      warmUpService = createWarmUpService({
+        llmProvider,
+        loadAuthorizedSession: (sessionId, userId) => loadAuthorizedSession(sessionId, userId),
+        loadFirstQuestionText: async (session) => {
+          const doc = await InterviewBlueprint.findById(session.blueprintId);
+          if (!doc) return null;
+          const blueprint = getEffectiveBlueprintForSession(session, toInternalOrchestratorBlueprint(doc));
+          const q = findQuestionById(blueprint, session.currentQuestionId);
+          return q ? q.prompt || q.questionText || null : null;
+        },
+      });
+    }
+    return warmUpService;
+  };
+  const warmUp = (args) => getWarmUpService().warmUp(args);
   const sttAdapter = createSttAdapter({ sttProvider });
   const ttsAdapter = createTtsAdapter({ ttsProvider });
   const classifier = { ...createAnswerClassifier(), ...(answerClassifier || {}) };
@@ -1822,6 +1842,7 @@ const createInterviewRuntimeService = ({
     retryTurnTts,
     handleInterruption,
     loadAuthorizedSession,
+    warmUp,
     getSession,
     getTranscript,
     getProgress,

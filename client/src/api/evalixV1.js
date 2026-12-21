@@ -60,6 +60,9 @@ export const evalixV1 = {
     unwrap(await api.post(API.V1.SESSIONS.END(sessionId), { reason })),
   submitTurn: async (sessionId, payload) =>
     unwrap(await api.post(API.V1.SESSIONS.TURNS(sessionId), payload)),
+  // Opening small talk (standard voice): Shristi's reaction + the first question. Not stored.
+  warmUp: async (sessionId, transcriptText) =>
+    unwrap(await api.post(API.V1.SESSIONS.WARM_UP(sessionId), { transcriptText })),
   getTranscript: async (sessionId) => unwrap(await api.get(API.V1.SESSIONS.TRANSCRIPT(sessionId))),
 
   // Module 5: Gemini Live voice (feature-flagged). The returned token is ephemeral:

@@ -21,7 +21,7 @@ const {
   buildLiveSystemInstruction,
   buildLiveConnectConfig,
 } = require('./gemini-live.config');
-const { loadLiveState, buildLiveContext, publicQuestionView, questionText } = require('./gemini-live-context.service');
+const { loadLiveState, buildLiveContext, getWarmUpStatus, publicQuestionView, questionText } = require('./gemini-live-context.service');
 const candidateMemory = require('../../../candidate-memory');
 
 const LIVE_TRANSCRIPT_GRACE_AFTER_COMPLETION_MS = 2 * 60 * 1000;
@@ -42,6 +42,7 @@ const questionIdArg = z.string().trim().min(1).max(80);
 /** Server allowlist of Live tools with strict argument schemas. */
 const TOOL_ARG_SCHEMAS = {
   [LIVE_TOOL_NAMES.GET_CURRENT_QUESTION]: z.object({}).passthrough(),
+  [LIVE_TOOL_NAMES.BEGIN_INTERVIEW]: z.object({}).passthrough(),
   [LIVE_TOOL_NAMES.REQUEST_FOLLOW_UP]: z.object({
     questionId: questionIdArg,
     followUpText: z.string().trim().min(5).max(500),
@@ -303,13 +304,44 @@ const createGeminiLiveService = ({ runtime, tokenClientFactory = defaultTokenCli
   };
 
   const toolHandlers = {
-    [LIVE_TOOL_NAMES.GET_CURRENT_QUESTION]: async ({ session, state }) => ({
-      approved: true,
-      ...currentStateResult(state, session),
-      guidance: state.currentQuestion
-        ? 'Continue with the active question.'
-        : 'No question is active: call advance_question to get the first question.',
-    }),
+    [LIVE_TOOL_NAMES.GET_CURRENT_QUESTION]: async ({ session, state }) => {
+      const warmUp = await getWarmUpStatus(session);
+      return {
+        approved: true,
+        warmUpPending: warmUp.active,
+        ...currentStateResult(state, session),
+        guidance: warmUp.active
+          ? `The opening warm-up is not finished: introduce yourself and make brief small talk first, then call ${LIVE_TOOL_NAMES.BEGIN_INTERVIEW} before asking this question.`
+          : state.currentQuestion
+            ? 'Continue with the active question.'
+            : 'No question is active: call advance_question to get the first question.',
+      };
+    },
+
+    [LIVE_TOOL_NAMES.BEGIN_INTERVIEW]: async ({ session, state }) => {
+      if (session.status !== SESSION_STATUSES.IN_PROGRESS) return notActiveResult(session);
+      if (!session.liveVoice?.warmUpCompletedAt) {
+        // Conditional on null so two racing calls cannot both claim the transition.
+        await InterviewSession.updateOne(
+          { _id: session._id, 'liveVoice.warmUpCompletedAt': null },
+          {
+            $set: {
+              'liveVoice.warmUpCompletedAt': clock(),
+              'liveVoice.pendingAiTurn': state.currentQuestion
+                ? { turnType: 'CORE_QUESTION', action: 'MOVE_NEXT_QUESTION', questionId: state.currentQuestion.questionId }
+                : null,
+            },
+          }
+        );
+      }
+      return {
+        approved: true,
+        ...currentStateResult(state, session),
+        guidance: state.currentQuestion
+          ? 'The warm-up is over. Make a short natural transition (no stage names) and ask the active question in your own words, keeping its meaning.'
+          : 'No question is active: call advance_question to get the first question.',
+      };
+    },
 
     [LIVE_TOOL_NAMES.REPEAT_QUESTION]: async ({ session, state }) => {
       await InterviewSession.updateOne(
@@ -418,7 +450,8 @@ const createGeminiLiveService = ({ runtime, tokenClientFactory = defaultTokenCli
         approved: true,
         followUpType: validation.normalizedFollowUpType,
         followUpsRemaining: Math.max(0, Number(state.followUpPolicy.maxFollowUps) - Number(saved.currentFollowUpCount || 0)),
-        guidance: 'Ask your follow-up now, then listen.',
+        // The model may already have spoken the follow-up while waiting: never make it repeat.
+        guidance: 'Approved. If you have not said this follow-up aloud yet, ask it now, once. If you already asked it, do not repeat it: just listen.',
       };
     },
 
@@ -548,7 +581,7 @@ const createGeminiLiveService = ({ runtime, tokenClientFactory = defaultTokenCli
         stageChanged: transition.stageTransitioned,
         nextQuestion: view,
         guidance: transition.stageTransitioned
-          ? `Briefly transition to the "${view.stage}" part of the interview, then ask the question.`
+          ? 'Move on in natural words (do not read out stage or section names), then ask the question.'
           : 'Briefly acknowledge the previous answer (no evaluation), then ask this question.',
       };
     },
@@ -643,8 +676,23 @@ const createGeminiLiveService = ({ runtime, tokenClientFactory = defaultTokenCli
       return { ...replay, replayed: true };
     }
 
+    // Guardrail: no answer handling during the opening warm-up. If the model skips
+    // begin_interview, its first advance/follow-up starts the interview instead of
+    // skipping the first question; insights about small talk are dropped.
+    let handlerName = name;
+    if ([LIVE_TOOL_NAMES.ADVANCE_QUESTION, LIVE_TOOL_NAMES.REQUEST_FOLLOW_UP, LIVE_TOOL_NAMES.RECORD_ANSWER_INSIGHTS].includes(name)) {
+      const warmUp = await getWarmUpStatus(session);
+      if (warmUp.active) {
+        if (name === LIVE_TOOL_NAMES.RECORD_ANSWER_INSIGHTS) {
+          stop({ outcome: 'rejected' });
+          return { recorded: false, reason: 'WARM_UP_IN_PROGRESS' };
+        }
+        handlerName = LIVE_TOOL_NAMES.BEGIN_INTERVIEW;
+      }
+    }
+
     const state = await loadLiveState(session, clock());
-    const result = await toolHandlers[name]({
+    const result = await toolHandlers[handlerName]({
       session,
       state,
       userId,
@@ -688,11 +736,17 @@ const createGeminiLiveService = ({ runtime, tokenClientFactory = defaultTokenCli
     }
 
     const pending = speaker === 'AI' ? session.liveVoice?.pendingAiTurn || null : null;
+    // Opening small talk is not an answer to the first question: keep it out of evaluation.
+    const inWarmUp = !pending && (await getWarmUpStatus(session)).active;
     const priorAiTurns = speaker === 'AI' ? await InterviewTurn.countDocuments({ sessionId: session._id, speaker: 'AI' }) : 0;
     const aiTurnType = isTerminalStatus(session.status)
       ? 'CLOSING'
-      : pending?.turnType || (priorAiTurns <= 1 && !session.askedQuestionIds?.length ? 'OPENING' : 'CLARIFICATION');
-    const questionId = speaker === 'AI' && pending?.questionId !== undefined ? pending.questionId : session.currentQuestionId || null;
+      : pending?.turnType || (inWarmUp || (priorAiTurns <= 1 && !session.askedQuestionIds?.length) ? 'OPENING' : 'CLARIFICATION');
+    const questionId = inWarmUp
+      ? null
+      : speaker === 'AI' && pending?.questionId !== undefined
+        ? pending.questionId
+        : session.currentQuestionId || null;
 
     try {
       const result = await withTransaction(async (dbSession) => {

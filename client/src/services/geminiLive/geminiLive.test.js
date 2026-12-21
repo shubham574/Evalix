@@ -10,7 +10,7 @@ import { decodeLiveAudio, pcm16BytesToFloat32, base64ToBytes, sampleRateFromMime
 import { PlaybackScheduler } from './playbackScheduler';
 import { createLiveMessageRouter, createTranscriptAccumulator, durationToMs } from './liveEventHandler';
 import { createM5SyncQueue } from './m5SyncQueue';
-import { GeminiLiveClient } from './geminiLiveClient';
+import { GeminiLiveClient, STALL_NUDGE_MESSAGE, alreadySaid } from './geminiLiveClient';
 import { VOICE_STATES } from './voiceStates';
 
 const sine = (freq, rate, seconds) => {
@@ -360,6 +360,92 @@ describe('GeminiLiveClient', () => {
     expect(sdk.sessions[0].sendToolResponse).toHaveBeenCalledWith({
       functionResponses: [{ id: 'c1', name: 'advance_question', response: { approved: true } }],
     });
+  });
+
+  it('lets Shristi continue when a silent note was her only response to an answer (no stall)', async () => {
+    const sdk = makeFakeSdk();
+    const client = new GeminiLiveClient({ sessionId: 's1', api: makeApi(), sdkFactory: sdk.factory });
+    await client.connect({ consentGranted: true });
+    const { onmessage } = sdk.sessions[0].callbacks;
+    onmessage({ serverContent: { inputTranscription: { text: 'I built a face recognition scanner.' } } });
+    onmessage({ toolCall: { functionCalls: [{ id: 'n1', name: 'record_answer_insights', args: { questionId: 'q1', summary: 's' } }] } });
+    await client.queue.drain();
+    await flush();
+    expect(sdk.sessions[0].sendToolResponse.mock.calls[0][0].functionResponses[0].scheduling).toBe('WHEN_IDLE');
+  });
+
+  it('keeps the note silent when Shristi already took her next step', async () => {
+    const sdk = makeFakeSdk();
+    const client = new GeminiLiveClient({ sessionId: 's1', api: makeApi(), sdkFactory: sdk.factory });
+    await client.connect({ consentGranted: true });
+    const { onmessage } = sdk.sessions[0].callbacks;
+    onmessage({ serverContent: { inputTranscription: { text: 'My answer.' } } });
+    onmessage({
+      toolCall: {
+        functionCalls: [
+          { id: 'n1', name: 'record_answer_insights', args: { questionId: 'q1', summary: 's' } },
+          { id: 'f1', name: 'request_follow_up', args: { questionId: 'q1', followUpText: 'Why FaceNet?' } },
+        ],
+      },
+    });
+    await client.queue.drain();
+    await flush();
+    const note = sdk.sessions[0].sendToolResponse.mock.calls.map((c) => c[0].functionResponses[0]).find((r) => r.id === 'n1');
+    expect(note.scheduling).toBe('SILENT');
+  });
+
+  it('nudges Shristi (at most twice per answer) when her turn ends without a word after the candidate spoke', async () => {
+    vi.useFakeTimers();
+    try {
+      const sdk = makeFakeSdk();
+      const client = new GeminiLiveClient({ sessionId: 's1', api: makeApi(), sdkFactory: sdk.factory });
+      await client.connect({ consentGranted: true });
+      const s = sdk.sessions[0];
+      const nudges = () => s.sendClientContent.mock.calls.filter((c) => c[0].turns[0].parts[0].text === STALL_NUDGE_MESSAGE).length;
+      s.callbacks.onmessage({ serverContent: { inputTranscription: { text: 'My answer.' } } });
+      for (let i = 0; i < 3; i += 1) {
+        s.callbacks.onmessage({ serverContent: { turnComplete: true } });
+        await vi.advanceTimersByTimeAsync(5100);
+      }
+      expect(nudges()).toBe(2);
+      // Shristi speaks: no more nudges for this answer.
+      s.callbacks.onmessage({ serverContent: { modelTurn: { parts: [{ inlineData: { data: 'AAA=', mimeType: 'audio/pcm;rate=24000' } }] } } });
+      s.callbacks.onmessage({ serverContent: { turnComplete: true } });
+      await vi.advanceTimersByTimeAsync(5100);
+      expect(nudges()).toBe(2);
+      // A healthy reply never triggers a nudge.
+      s.callbacks.onmessage({ serverContent: { inputTranscription: { text: 'Second answer.' } } });
+      s.callbacks.onmessage({ serverContent: { modelTurn: { parts: [{ inlineData: { data: 'AAA=', mimeType: 'audio/pcm;rate=24000' } }] } } });
+      s.callbacks.onmessage({ serverContent: { turnComplete: true } });
+      await vi.advanceTimersByTimeAsync(5100);
+      expect(nudges()).toBe(2);
+      await client.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('tells Shristi not to repeat a follow-up she already said before approval came back', async () => {
+    const sdk = makeFakeSdk();
+    const client = new GeminiLiveClient({ sessionId: 's1', api: makeApi(), sdkFactory: sdk.factory });
+    await client.connect({ consentGranted: true });
+    const { onmessage } = sdk.sessions[0].callbacks;
+    const followUpText = 'Why did you choose face embeddings over other methods, and how did you handle performance?';
+    onmessage({ serverContent: { inputTranscription: { text: 'My answer.' } } });
+    onmessage({ serverContent: { outputTranscription: { text: 'Solid foundation. Why did you choose face embeddings over other' } } });
+    onmessage({ serverContent: { outputTranscription: { text: ' methods, and how did you handle performance?' } } });
+    onmessage({ toolCall: { functionCalls: [{ id: 'f1', name: 'request_follow_up', args: { questionId: 'q1', followUpText } }] } });
+    await client.queue.drain();
+    await flush();
+    const sent = sdk.sessions[0].sendToolResponse.mock.calls[0][0].functionResponses[0].response;
+    expect(sent.alreadyAsked).toBe(true);
+    expect(sent.guidance).toMatch(/Do not repeat/);
+  });
+
+  it('matches already-spoken text fuzzily and ignores unrelated speech', () => {
+    expect(alreadySaid('thanks. how did you handle the rate limits from the drive api', 'How did you handle rate limits from the Google Drive API?')).toBe(true);
+    expect(alreadySaid('Thanks for sharing that.', 'How did you handle rate limits from the Google Drive API?')).toBe(false);
+    expect(alreadySaid('anything', 'Why?')).toBe(false);
   });
 
   it('does not answer cancelled tool calls', async () => {

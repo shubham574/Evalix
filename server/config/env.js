@@ -212,6 +212,10 @@ module.exports = {
   // Empty = the model's default voice. Gemini preset names only (not ElevenLabs voice ids).
   GEMINI_LIVE_VOICE_NAME: process.env.GEMINI_LIVE_VOICE_NAME || '',
   GEMINI_LIVE_LANGUAGE_CODE: process.env.GEMINI_LIVE_LANGUAGE_CODE || 'en-IN',
+  // Silence (ms) after speech before Gemini treats the candidate's turn as finished.
+  GEMINI_LIVE_SILENCE_MS: Math.min(3000, Math.max(300, Number(process.env.GEMINI_LIVE_SILENCE_MS) || 1200)),
+  // Opening small talk is capped: after this many candidate warm-up turns the interview starts.
+  GEMINI_LIVE_WARMUP_MAX_TURNS: Number(process.env.GEMINI_LIVE_WARMUP_MAX_TURNS) || 3,
   // Rollout gate: comma-separated Clerk user ids allowed to use Gemini Live. Empty = everyone
   // (only when GEMINI_LIVE_ENABLED=true). Keep it restricted until data-use terms are in place.
   GEMINI_LIVE_ALLOWED_USER_IDS: (process.env.GEMINI_LIVE_ALLOWED_USER_IDS || '')

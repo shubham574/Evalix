@@ -173,6 +173,18 @@ exports.interruptSession = asyncHandler(async (req, res) => {
   });
 });
 
+exports.warmUp = asyncHandler(async (req, res) => {
+  const result = await activeRuntimeService.warmUp({
+    sessionId: req.params.sessionId,
+    userId: req.auth.userId,
+    transcriptText: req.body.transcriptText,
+  });
+  res.status(200).json({
+    success: true,
+    data: { spokenText: result.spokenText, question: result.question },
+  });
+});
+
 exports.getSession = asyncHandler(async (req, res) => {
   const session = await activeRuntimeService.getSession({
     sessionId: req.params.sessionId,
