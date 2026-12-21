@@ -607,3 +607,146 @@ h1, h2, h3, h4, h5, h6, .font-display {
   --ease-zero: cubic-bezier(0.625, 0.05, 0, 1);
   --ease-zero-out: cubic-bezier(0.16, 1, 0.3, 1);
 }
+
+/* ─── Landing: underwater world ─── */
+/* Gentle bob for DOM floaters; transform-only so it stays on the compositor. */
+@keyframes evx-float {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(var(--evx-r0, -3deg)); }
+  50% { transform: translate3d(0, var(--evx-lift, -12px), 0) rotate(var(--evx-r1, 3deg)); }
+}
+.evx-float { animation: evx-float var(--evx-dur, 7s) ease-in-out infinite; will-change: transform; }
+
+/* Rising bubbles in the deep sections. */
+@keyframes evx-rise {
+  0% { transform: translate3d(0, 0, 0) scale(0.6); opacity: 0; }
+  12% { opacity: 0.7; }
+  100% { transform: translate3d(var(--evx-drift, 12px), -70vh, 0) scale(1); opacity: 0; }
+}
+.evx-bubble { animation: evx-rise var(--evx-dur, 11s) linear infinite; animation-delay: var(--evx-delay, 0s); }
+
+/* Static film grain: one SVG noise tile, no animation. */
+.evx-grain {
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.55 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+  background-size: 160px 160px;
+  mix-blend-mode: overlay;
+}
+
+/* Hollow numerals for the editorial step counters. */
+.evx-outline-text { color: transparent; -webkit-text-stroke: 1px rgba(207, 248, 221, 0.55); }
+
+@media (prefers-reduced-motion: reduce) {
+  .evx-float, .evx-bubble { animation: none; }
+}
+.motion-off .evx-float, .motion-off .evx-bubble { animation: none; }
+
+/* Voice bars for the "practice" illustration. */
+@keyframes evx-wave { 0%, 100% { transform: scaleY(0.35); } 50% { transform: scaleY(1); } }
+.evx-wave > span { transform-origin: center; animation: evx-wave 1.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .evx-wave > span { animation: none; } }
+.motion-off .evx-wave > span { animation: none; }
+
+/* ─── Ocean theme ───────────────────────────────────────────────────────────
+   The landing page's underwater palette as design tokens. Any subtree wrapped in
+   `.dark.theme-ocean` (the Start hub, the embedded live interview) picks it up.
+   Tailwind resolves --color-* once at :root, so the mappings are re-declared here
+   to resolve against the ocean values inside this subtree. */
+.theme-ocean {
+  color-scheme: dark;
+  --bg-canvas: #052f38;
+  --bg-surface: #0a4450;
+  --bg-elevated: #0e5260;
+  --bg-wall: #063a44;
+  --border-subtle: rgba(255, 255, 255, 0.12);
+  --border-strong: #CFF8DD;
+  --text-primary: #F2FBF8;
+  --text-secondary: rgba(226, 246, 240, 0.78);
+  --text-muted: rgba(226, 246, 240, 0.52);
+  --text-inverse: #05313a;
+  --accent-primary: #7DF0A6;
+  --accent-hi: #B9F5C9;
+  --accent-glow: #6FD3D6;
+  --accent-lime: #C6F8D5;
+  --tint-peach: rgba(125, 240, 166, 0.14);
+  --tint-lilac: rgba(111, 211, 214, 0.14);
+  --tint-mint: rgba(185, 245, 201, 0.14);
+  --tint-sky: rgba(111, 211, 214, 0.16);
+  --tint-sand: rgba(255, 255, 255, 0.06);
+  --tint-butter: rgba(255, 210, 30, 0.14);
+  --tint-warm: rgba(248, 150, 113, 0.14);
+  --line: rgba(255, 255, 255, 0.1);
+  --success: #7DF0A6;
+  --success-bg: rgba(125, 240, 166, 0.14);
+  --warning: #FBD38D;
+  --warning-bg: rgba(251, 211, 141, 0.14);
+  --danger: #FF9B8F;
+  --danger-bg: rgba(255, 155, 143, 0.14);
+  --info: #8FE3E6;
+  --surface-hover: rgba(255, 255, 255, 0.07);
+  --divider: rgba(255, 255, 255, 0.1);
+  --chart-grid: rgba(255, 255, 255, 0.08);
+  --glass-bg: rgba(6, 52, 60, 0.7);
+  --shadow-xs: 0 1px 2px rgba(0, 12, 16, 0.35);
+  --shadow-sm: 0 0 0 1px rgba(255, 255, 255, 0.06), 0 10px 20px -14px rgba(0, 12, 16, 0.6);
+  --shadow-md: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 18px 34px -18px rgba(0, 12, 16, 0.7);
+  --shadow-lg: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 32px 60px -28px rgba(0, 12, 16, 0.75);
+  --shadow-key: inset 0 -3px 0 rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(255, 255, 255, 0.12), 0 12px 22px -14px rgba(0, 12, 16, 0.7);
+  --shadow-key-ink: inset 0 1px 0 rgba(255, 255, 255, 0.5), inset 0 -3px 0 rgba(11, 74, 85, 0.18), 0 0 0 1px #fff, 0 14px 24px -14px rgba(0, 12, 16, 0.7);
+  --color-background: var(--bg-canvas);
+  --color-bg-canvas: var(--bg-canvas);
+  --color-bg-surface: var(--bg-surface);
+  --color-bg-elevated: var(--bg-elevated);
+  --color-border-subtle: var(--border-subtle);
+  --color-border-strong: var(--border-strong);
+  --color-wall: var(--bg-wall);
+  --color-line: var(--line);
+  --color-warm: var(--tint-warm);
+  --color-peach: var(--tint-peach);
+  --color-lilac: var(--tint-lilac);
+  --color-mint: var(--tint-mint);
+  --color-sky: var(--tint-sky);
+  --color-butter: var(--tint-butter);
+  --color-tint-sand: var(--tint-sand);
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-muted: var(--text-muted);
+  --color-text-inverse: var(--text-inverse);
+  --color-primary: var(--accent-primary);
+  --color-primary-light: var(--accent-glow);
+  --color-primary-glow: var(--accent-glow);
+  --color-border: var(--border-subtle);
+  --color-surface: var(--bg-surface);
+  --color-surface-hover: var(--surface-hover);
+  --color-divider: var(--divider);
+  --color-chart-grid: var(--chart-grid);
+  --color-accent-primary: var(--accent-primary);
+  --color-accent-glow: var(--accent-glow);
+  --color-accent-lime: var(--accent-lime);
+  --color-success: var(--success);
+  --color-success-bg: var(--success-bg);
+  --color-warning: var(--warning);
+  --color-warning-bg: var(--warning-bg);
+  --color-danger: var(--danger);
+  --color-danger-bg: var(--danger-bg);
+  --color-error: var(--danger);
+  --color-info: var(--info);
+  color: var(--text-primary);
+}
+.theme-ocean .key--ink { color: #0B4A55; background: linear-gradient(180deg, #ffffff 0%, #e6f7f1 100%); }
+.theme-ocean .glass { border-color: rgba(255, 255, 255, 0.12); }
+.theme-ocean ::selection { background: rgba(125, 240, 166, 0.35); }
+
+/* The interview room was built on the light palette with a few literal brand greens.
+   Inside the ocean theme those literals are remapped to the mint accents, so the room
+   matches the landing page without forking its markup. */
+.theme-ocean .text-\[\#1D9E4B\],
+.theme-ocean .text-\[\#167A3A\],
+.theme-ocean .text-\[\#2F6B12\] { color: #B9F5C9; }
+.theme-ocean .text-\[\#1D6FB8\],
+.theme-ocean .text-\[\#2D5F99\] { color: #8FE3E6; }
+.theme-ocean .bg-\[\#1D9E4B\] { background-color: #7DF0A6; }
+.theme-ocean .bg-\[\#1D9E4B\].text-white { color: #05313a; }
+.theme-ocean .hover\:bg-\[\#178A40\]:hover { background-color: #B9F5C9; }
+.theme-ocean .border-\[\#1D9E4B\],
+.theme-ocean .hover\:border-\[\#1D9E4B\]:hover { border-color: rgba(125, 240, 166, 0.55); }
+.theme-ocean .ring-\[\#1D9E4B\] { --tw-ring-color: #7DF0A6; }
+.theme-ocean .hover\:bg-\[\#FFDCCB\]:hover { background-color: rgba(255, 255, 255, 0.1); }

@@ -29,7 +29,7 @@ describe('Landing Page', () => {
     
     // Check if the main pitch is in the document
     const heading = screen.getByRole('heading', { level: 1 });
-    expect(heading).toHaveTextContent(/THE INTERVIEW/i);
-    expect(heading).toHaveTextContent(/TRAIN IT/i);
+    expect(heading).toHaveTextContent(/Find your flow\./i);
+    expect(heading).toHaveTextContent(/Own the interview\./i);
   });
 });
