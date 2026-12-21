@@ -1,186 +1,72 @@
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { describe, it, expect, vi } from 'vitest';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import Dashboard from './pages/Dashboard';
 
-// Mock Clerk user
 vi.mock('@clerk/clerk-react', () => ({
-  useUser: () => ({
-    user: { firstName: 'Alex', fullName: 'Alex Rivera' },
-    isSignedIn: true,
-  }),
-  UserButton: () => <div>UserButton</div>,
+  useUser: () => ({ user: { firstName: 'Asha' } }),
+  UserButton: () => <div data-testid="user-button" />,
 }));
 
-// Mock useApiQuery
-const mockApiData = {
-  data: {
-    stats: {
-      totalAssessments: 0,
-      totalLiveInterviews: 0,
-      totalStructuredMocks: 0,
-      totalMockInterviews: 0,
-      totalAnalyses: 0,
-      averageScore: 0,
-      averageInterviewScore: 0,
-      readinessScore: 0,
-      completedInterviewsCount: 0,
-      scoreDelta: 0,
-    },
-    modeBreakdown: [],
-    topicPerformance: [],
-    progressOverTime: [],
-    recentActivity: [],
-  },
+// A plain function (not vi.fn): vitest's spy reports a rejected result as a test failure.
+let historyImpl = async () => ({ totalAttempts: 0, attempts: [] });
+const history = {
+  mockResolvedValue: (v) => { historyImpl = async () => v; },
+  fail: (err) => { historyImpl = () => Promise.reject(err); },
 };
-
-let currentResponse = mockApiData;
-
-vi.mock('./hooks/useApi', () => ({
-  useApiQuery: () => ({
-    data: currentResponse,
-    isLoading: false,
-  }),
+vi.mock('./api/evalixV1', () => ({
+  evalixV1: { getMyPracticeHistory: () => historyImpl() },
 }));
 
-// Mock recharts ResponsiveContainer
-vi.mock('recharts', async () => {
-  const original = await vi.importActual('recharts');
-  return {
-    ...original,
-    ResponsiveContainer: ({ children }) => (
-      <div style={{ width: '500px', height: '300px' }}>{children}</div>
-    ),
-  };
-});
-
-describe('Dashboard Component', () => {
-  it('displays "NOT ASSESSED YET" and intentional empty states when user has no completed sessions', () => {
-    currentResponse = mockApiData;
-    render(
+const renderDashboard = () =>
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter>
         <Dashboard />
       </MemoryRouter>
-    );
+    </QueryClientProvider>
+  );
 
-    // Verify readiness empty state
-    expect(screen.getByText('NOT ASSESSED YET')).toBeInTheDocument();
-    expect(
-      screen.getByText(/Complete your first interview to establish your readiness score/i)
-    ).toBeInTheDocument();
+describe('Dashboard', () => {
+  beforeEach(() => history.mockResolvedValue({ totalAttempts: 0, attempts: [] }));
 
-    // Verify analytics empty state
-    expect(screen.getByText(/Your first score starts here/i)).toBeInTheDocument();
-
-    // Verify recent activity empty state
-    expect(screen.getByText(/Nothing here yet/i)).toBeInTheDocument();
-
-    // Verify greeting and featured module
-    expect(screen.getByText(/Ready for your next round\?/i)).toBeInTheDocument();
-    expect(screen.getByText(/Live Voice Interview/i)).toBeInTheDocument();
+  it('greets the user and offers only the two features', async () => {
+    history.mockResolvedValue({ totalAttempts: 0, attempts: [] });
+    renderDashboard();
+    expect(screen.getByText(/Welcome back, Asha\./)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Roast my resume/i })).toHaveAttribute('href', '/roast');
+    expect(screen.getByRole('link', { name: /Live interview/i })).toHaveAttribute('href', '/interview');
   });
 
-  it('displays calculated readiness score when evaluated sessions exist', () => {
-    currentResponse = {
-      data: {
-        stats: {
-          totalAssessments: 5,
-          totalLiveInterviews: 2,
-          totalStructuredMocks: 3,
-          totalMockInterviews: 5,
-          totalAnalyses: 2,
-          averageScore: 82,
-          averageInterviewScore: 86,
-          readinessScore: 84,
-          completedInterviewsCount: 5,
-          scoreDelta: 4,
-        },
-        modeBreakdown: [
-          { mode: 'Live Voice', key: 'live_interview', total: 2, completed: 2, avgScore: 88 },
-          { mode: 'Mock Sim', key: 'mock_interview', total: 3, completed: 3, avgScore: 84 },
-        ],
-        topicPerformance: [
-          { topic: 'System Design', score: 80, target: 80 },
-          { topic: 'Data Structures', score: 85, target: 80 },
-        ],
-        progressOverTime: [
-          { name: 'Nov 10', score: 80, mode: 'assessment', modeLabel: 'MCQ', role: 'React Dev' },
-          { name: 'Nov 11', score: 88, mode: 'live_interview', modeLabel: 'Voice', role: 'React Dev' },
-        ],
-        recentActivity: [
-          {
-            id: '1',
-            type: 'live_interview',
-            role: 'React Developer',
-            date: new Date().toISOString(),
-            status: 'completed',
-            score: 88,
-          },
-        ],
-      },
-    };
-
-    render(
-      <MemoryRouter>
-        <Dashboard />
-      </MemoryRouter>
-    );
-
-    // Verify readiness score is rendered as 84%
-    const scoreElements = screen.getAllByText('84%');
-    expect(scoreElements.length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText(/Target 80%/i)).toBeInTheDocument();
-    expect(screen.getByText(/\+4% vs prior/i)).toBeInTheDocument();
+  it('shows an empty state before the first interview', async () => {
+    history.mockResolvedValue({ totalAttempts: 0, attempts: [] });
+    renderDashboard();
+    expect(await screen.findByText('No interviews yet.')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Start your first interview/i })).toHaveAttribute('href', '/interview');
   });
 
-  it('allows interactive track selection and mode toggling', () => {
-    currentResponse = {
-      data: {
-        stats: {
-          totalAssessments: 2,
-          totalLiveInterviews: 1,
-          totalStructuredMocks: 1,
-          totalMockInterviews: 2,
-          totalAnalyses: 1,
-          averageScore: 78,
-          averageInterviewScore: 82,
-          readinessScore: 80,
-          completedInterviewsCount: 2,
-          scoreDelta: 0,
-        },
-        modeBreakdown: [
-          { mode: 'Live Voice', key: 'live_interview', total: 1, completed: 1, avgScore: 82 },
-        ],
-        topicPerformance: [
-          { topic: 'System Design', score: 80, target: 80 },
-        ],
-        progressOverTime: [
-          { name: 'Nov 11', score: 82, mode: 'live_interview', modeLabel: 'Voice', role: 'Node.js Dev' },
-        ],
-        recentActivity: [],
-      },
-    };
+  it('lists past interviews newest first with real stats', async () => {
+    history.mockResolvedValue({
+      totalAttempts: 2,
+      attempts: [
+        { reportId: 'r1', targetRole: 'Backend Engineer', overallPracticePercent: 52, practicedAt: '2026-12-01T10:00:00Z', practiceMode: 'REALISTIC_MOCK' },
+        { reportId: 'r2', targetRole: 'Full Stack Developer', overallPracticePercent: 78.4, practicedAt: '2026-12-20T10:00:00Z', practiceMode: 'REALISTIC_MOCK' },
+      ],
+    });
+    renderDashboard();
+    const rows = await screen.findAllByRole('listitem');
+    expect(rows[0]).toHaveTextContent('Full Stack Developer');
+    expect(rows[1]).toHaveTextContent('Backend Engineer');
+    expect(screen.getByText('Interviews').nextSibling).toHaveTextContent('2');
+    expect(screen.getByText('Latest score').nextSibling).toHaveTextContent('78%');
+    expect(screen.getByText('Best score').nextSibling).toHaveTextContent('78%');
+  });
 
-    render(
-      <MemoryRouter>
-        <Dashboard />
-      </MemoryRouter>
-    );
-
-    // Click track button
-    const sysDesignTrackBtn = screen.getByRole('button', { name: /System Design/i });
-    fireEvent.click(sysDesignTrackBtn);
-    expect(screen.getByText(/System Design & Architecture/i)).toBeInTheDocument();
-
-    // Click By Mode toggle in Competency breakdown
-    const byModeBtn = screen.getByRole('button', { name: /By Mode/i });
-    fireEvent.click(byModeBtn);
-    expect(screen.getByText(/1 Total Runs/i)).toBeInTheDocument();
-
-    // Click Bars toggle
-    const barsBtn = screen.getByRole('button', { name: /Bars/i });
-    fireEvent.click(barsBtn);
-    expect(barsBtn).toHaveClass('bg-[#151515]');
+  it('says so when history cannot be loaded', async () => {
+    history.fail(new Error('offline'));
+    renderDashboard();
+    expect(await screen.findByRole('alert')).toHaveTextContent(/couldn.t load your interview history/i);
   });
 });

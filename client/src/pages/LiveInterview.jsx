@@ -1,76 +1,29 @@
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import { useState, useRef, useCallback, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   FiMic, FiStopCircle, FiArrowRight, FiAlertCircle,
-  FiLoader, FiCheckCircle, FiUser, FiFileText, FiBriefcase,
-  FiVolume2, FiVolumeX, FiStar, FiTrendingUp, FiMaximize, FiMinimize, FiX,
-  FiClock, FiPlay, FiRefreshCw, FiMessageSquare, FiUpload, FiHelpCircle,
+  FiLoader, FiCheckCircle, FiUser, FiBriefcase,
+  FiVolume2, FiVolumeX, FiTrendingUp, FiMaximize, FiMinimize, FiX,
+  FiClock, FiRefreshCw, FiMessageSquare, FiUpload, FiHelpCircle,
   FiTarget, FiAward
 } from 'react-icons/fi';
 import { useAuth, useUser } from '@clerk/clerk-react';
 import toast from 'react-hot-toast';
 import GeminiLiveArena from '../components/interview/live/GeminiLiveArena';
 import ImmersiveVoiceStage, { ImmersiveShell } from '../components/interview/live/ImmersiveVoiceStage';
-import LottieComponent from 'lottie-react';
-const Lottie = LottieComponent.default || LottieComponent;
-import interviewLoader from '../assets/interviewLoader.json';
 import SEOHead from '../components/common/SEOHead';
-import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import Input from '../components/ui/Input';
-import Select from '../components/ui/Select';
-import Badge from '../components/ui/Badge';
-import Loader from '../components/ui/Loader';
-import { EvalixOrb, EvalixStarburst } from '../components/ui/EvalixOrb';
+import { EvalixOrb } from '../components/ui/EvalixOrb';
 import api from '../api/axios';
 import { API } from '../api/endpoints';
 import { evalixV1 } from '../api/evalixV1';
 import { MOCK_QUESTION_COUNTS, INTERVIEW_TYPES, DEFAULT_INTERVIEW_TYPE } from '../utils/constants';
-import { getGradeColor } from '../utils/helpers';
 import { Aura, Eyebrow, NumberTicker, PageHeader, Reveal, ScoreRing } from '@/components/studio';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/shadcn/tooltip';
 import { Progress } from '@/components/shadcn/progress';
 import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from '@/components/shadcn/accordion';
-
-// Build a minimal text PDF from pasted text (server accepts only PDF/DOCX uploads).
-const textToPdfFile = (text, name = 'job-description.pdf') => {
-  const clean = text.replace(/[^\x20-\x7E\n]/g, '?').replace(/\r/g, '');
-  const lines = [];
-  clean.split('\n').forEach((para) => {
-    let line = '';
-    para.split(/\s+/).forEach((w) => {
-      if ((line + ' ' + w).trim().length > 90) { lines.push(line); line = w; }
-      else line = (line + ' ' + w).trim();
-    });
-    lines.push(line);
-  });
-  const perPage = 50;
-  const pages = [];
-  for (let i = 0; i < lines.length; i += perPage) pages.push(lines.slice(i, i + perPage));
-  if (!pages.length) pages.push(['']);
-  const esc = (s) => s.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
-  const objs = [];
-  objs[1] = '<< /Type /Catalog /Pages 2 0 R >>';
-  objs[2] = `<< /Type /Pages /Kids [${pages.map((_, i) => `${5 + i * 2} 0 R`).join(' ')}] /Count ${pages.length} >>`;
-  objs[3] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>';
-  pages.forEach((pl, i) => {
-    const stream = `BT /F1 11 Tf 14 TL 50 750 Td ${pl.map((l) => `(${esc(l)}) Tj T*`).join(' ')} ET`;
-    objs[4 + i * 2] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
-    objs[5 + i * 2] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${4 + i * 2} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`;
-  });
-  let pdf = '%PDF-1.4\n';
-  const offsets = [];
-  for (let i = 1; i < objs.length; i++) {
-    offsets[i] = pdf.length;
-    pdf += `${i} 0 obj\n${objs[i]}\nendobj\n`;
-  }
-  const xref = pdf.length;
-  pdf += `xref\n0 ${objs.length}\n0000000000 65535 f \n`;
-  for (let i = 1; i < objs.length; i++) pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
-  pdf += `trailer\n<< /Size ${objs.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
-  return new File([pdf], name, { type: 'application/pdf' });
-};
 
 const pollUntil = async (fn, isDone, { intervalMs = 1500, timeoutMs = 180000, step = 'pipeline step' } = {}) => {
   const startedAt = Date.now();
@@ -723,86 +676,6 @@ const useVoiceRecorder = ({ onTranscriptComplete, getToken }) => {
   return { isRecording, isTranscribing, error, noSpeechHint, toggleRecording, startRecording, stopRecording };
 };
 
-// Backwards-compatibility alias
-const useDeepgramRecorder = useVoiceRecorder;
-
-// ─── Shristi Avatar ────────────────────────────────────────────────────────────
-const ShristiAvatar = ({ isSpeaking, isThinking }) => (
-  <div className="flex flex-col items-center gap-3">
-    <div className="relative">
-      <AnimatePresence>
-        {(isSpeaking || isThinking) && (
-          <motion.div
-            className="absolute inset-0 rounded-full"
-            style={{ background: 'rgba(79, 70, 229, 0.15)' }}
-            animate={{ scale: [1, 1.25, 1], opacity: [0.6, 0.2, 0.6] }}
-            transition={{ duration: 1.5, repeat: Infinity }}
-          />
-        )}
-      </AnimatePresence>
-      <motion.div
-        className="w-24 h-24 rounded-full flex items-center justify-center text-4xl shadow-lg relative z-10 border-4 border-white"
-        style={{ background: 'linear-gradient(135deg, #4F46E5 0%, #7C3AED 100%)' }}
-        animate={isSpeaking ? { scale: [1, 1.04, 1] } : {}}
-        transition={{ duration: 0.6, repeat: isSpeaking ? Infinity : 0 }}
-      >
-        👩‍💼
-      </motion.div>
-      {isSpeaking && (
-        <div className="absolute -bottom-2 left-1/2 -translate-x-1/2 flex gap-1 bg-white rounded-full px-2 py-1 shadow-md border border-gray-100">
-          {[0, 0.15, 0.3].map((delay, i) => (
-            <motion.div
-              key={i}
-              className="w-1.5 h-1.5 rounded-full bg-primary"
-              animate={{ y: [0, -4, 0] }}
-              transition={{ duration: 0.6, repeat: Infinity, delay }}
-            />
-          ))}
-        </div>
-      )}
-      {isThinking && (
-        <div className="absolute -bottom-2 left-1/2 -translate-x-1/2 flex gap-1 bg-white rounded-full px-2 py-1 shadow-md border border-gray-100">
-          <FiLoader className="animate-spin text-primary w-3 h-3" />
-        </div>
-      )}
-    </div>
-    <div className="text-center">
-      <p className="font-bold text-text-primary text-sm">Shristi</p>
-      <p className="text-xs text-text-muted">AI Interviewer</p>
-    </div>
-  </div>
-);
-
-// ─── User Avatar ───────────────────────────────────────────────────────────────
-const UserAvatar = ({ isSpeaking, imageUrl, name }) => (
-  <div className="flex flex-col items-center gap-3">
-    <div className="relative">
-      <AnimatePresence>
-        {isSpeaking && (
-          <motion.div
-            className="absolute inset-0 rounded-full"
-            style={{ background: 'rgba(16, 185, 129, 0.15)' }}
-            animate={{ scale: [1, 1.25, 1], opacity: [0.6, 0.2, 0.6] }}
-            transition={{ duration: 1.5, repeat: Infinity }}
-          />
-        )}
-      </AnimatePresence>
-      <div className="w-24 h-24 rounded-full overflow-hidden border-4 border-white shadow-lg relative z-10 bg-surface-hover flex items-center justify-center">
-         {imageUrl ? <img src={imageUrl} alt={name} className="w-full h-full object-cover" /> : <FiUser className="w-10 h-10 text-text-muted" />}
-      </div>
-      {isSpeaking && (
-        <div className="absolute -bottom-2 left-1/2 -translate-x-1/2 flex gap-1 bg-white rounded-full px-2 py-1 shadow-md border border-gray-100">
-          <FiMic className="text-success w-3 h-3 animate-pulse" />
-        </div>
-      )}
-    </div>
-    <div className="text-center">
-      <p className="font-bold text-text-primary text-sm">{name || 'You'}</p>
-      <p className="text-xs text-text-muted">Candidate</p>
-    </div>
-  </div>
-);
-
 // ─── Setup form labels (mono index + sentence label) ───────────────────────────
 const FieldIndex = ({ n }) => (
   <span className="font-mono text-[11px] text-[#1D9E4B] mr-2 tabular-nums">{n}</span>
@@ -906,10 +779,8 @@ const LiveInterview = ({ embedded = false, immersive = false, prefill = null, on
   const [session, setSession] = useState(null);
   const [currentQIndex, setCurrentQIndex] = useState(0);
   const [attempt, setAttempt] = useState(1);
-  const [previousAnswer, setPreviousAnswer] = useState(null);
   
   // ── Flow & Mode State
-  const [isIntroPhase, setIsIntroPhase] = useState(true);
   const [isSmallTalkPhase, setIsSmallTalkPhase] = useState(true);
   const [isCalmingActive, setIsCalmingActive] = useState(false);
   const [isTextMode, setIsTextMode] = useState(false);
@@ -921,7 +792,6 @@ const LiveInterview = ({ embedded = false, immersive = false, prefill = null, on
   const [isThinking, setIsThinking] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [finalSession, setFinalSession] = useState(null);
-  const [shristiHasSpoken, setShristiHasSpoken] = useState(false);
 
   // ── Fullscreen Listeners
   const handleFullscreenChange = useCallback(() => {
@@ -939,14 +809,6 @@ const LiveInterview = ({ embedded = false, immersive = false, prefill = null, on
     } else {
       document.exitFullscreen();
     }
-  };
-
-  const exitInterview = () => {
-    if (document.fullscreenElement) {
-      document.exitFullscreen();
-    }
-    stopSpeaking();
-    navigate('/dashboard');
   };
 
   // ── Scroll to bottom of chat
@@ -996,7 +858,6 @@ const LiveInterview = ({ embedded = false, immersive = false, prefill = null, on
     });
 
     speak(text, () => {
-      setShristiHasSpoken(true);
       if (onSpoken) {
         onSpoken();
       } else if (autoMic && !isMutedLiveRef.current && !isTextModeLiveRef.current) {
@@ -1016,7 +877,6 @@ const LiveInterview = ({ embedded = false, immersive = false, prefill = null, on
     stopSpeaking();
     setIsSubmitting(true);
     setIsThinking(true);
-    setShristiHasSpoken(false);
     const idempotencyKey = `live_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
     try {
@@ -1093,7 +953,6 @@ const LiveInterview = ({ embedded = false, immersive = false, prefill = null, on
     }
     setIsThinking(false);
     setIsSmallTalkPhase(false);
-    setIsIntroPhase(false);
     deliverShristiMessage(
       text || `Thanks for sharing. Let's get started. ${session.openingPromptText || session.activePrompt?.text || ''}`.trim(),
       { messageId: `warmup-${session.sessionId}` }
@@ -1114,34 +973,6 @@ const LiveInterview = ({ embedded = false, immersive = false, prefill = null, on
       }
     };
   });
-
-  // ── Present First Question ONLY after Intro finishes
-  const presentFirstQuestion = useCallback((targetSession) => {
-    if (introTimeoutRef.current) {
-      clearTimeout(introTimeoutRef.current);
-      introTimeoutRef.current = null;
-    }
-    if (introFinishedRef.current) return;
-    introFinishedRef.current = true;
-
-    const s = targetSession || session;
-    if (!s || !s.questions || s.questions.length === 0) return;
-    setIsSmallTalkPhase(false);
-    setIsIntroPhase(false);
-
-    const firstQ = s.questions[0];
-    const q1Text = firstQ.question;
-
-    deliverShristiMessage(q1Text, { messageId: 'q-0' });
-  }, [session, deliverShristiMessage]);
-
-  // ── Skip Intro / Small Talk action
-  const handleSkipIntro = useCallback(() => {
-    stopSpeaking();
-    setIsSmallTalkPhase(false);
-    setIsIntroPhase(false);
-    presentFirstQuestion(session);
-  }, [stopSpeaking, presentFirstQuestion, session]);
 
   // ── Guided Practice: Progressive Hint / Retry / Continue
   const handleAskHintOrCalm = async () => {
@@ -1217,7 +1048,6 @@ const LiveInterview = ({ embedded = false, immersive = false, prefill = null, on
     if (screen === SCREEN.INTERVIEW && session && session.voiceMode !== 'GEMINI_LIVE' && !smallTalkStartedRef.current) {
       smallTalkStartedRef.current = true;
       introFinishedRef.current = true;
-      setIsIntroPhase(false);
 
       // A fresh realistic/focused interview opens like a real one: Shristi introduces herself,
       // sets expectations and asks a warm-up question before the first interview question.
@@ -1345,12 +1175,10 @@ const LiveInterview = ({ embedded = false, immersive = false, prefill = null, on
     setHints([]);
     setAttempts([]);
     setIsSmallTalkPhase(false);
-    setIsIntroPhase(false);
     setIsCalmingActive(false);
     setChatHistory([]);
     setCurrentQIndex(activeSession.currentQuestionIndex || 0);
     setAttempt(1);
-    setPreviousAnswer(null);
     setShristiMessage('');
     setScreen(SCREEN.INTERVIEW);
   };
