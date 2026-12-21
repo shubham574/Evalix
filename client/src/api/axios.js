@@ -67,10 +67,25 @@ api.interceptors.request.use(
 // Response interceptor to handle errors
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
+  async (error) => {
+    const config = error.config;
     if (error.response && error.response.status === 401) {
-      const isAuthEndpoint = error.config?.url?.includes('/auth');
-      if (!isAuthEndpoint && window.Clerk) {
+      const isAuthEndpoint = config?.url?.includes('/auth');
+      // Still signed in? The token was likely rejected on timing (clock skew, just expired):
+      // retry once with a freshly minted one before treating it as signed out.
+      if (!isAuthEndpoint && config && !config.__authRetried && window.Clerk?.session) {
+        try {
+          const token = await window.Clerk.session.getToken({ skipCache: true });
+          if (token) {
+            config.__authRetried = true;
+            config.headers.Authorization = `Bearer ${token}`;
+            return api.request(config);
+          }
+        } catch {
+          /* fall through to sign-in */
+        }
+      }
+      if (!isAuthEndpoint && window.Clerk && !window.Clerk.session) {
         window.Clerk.redirectToSignIn();
       }
     }

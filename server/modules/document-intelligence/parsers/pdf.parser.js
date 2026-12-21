@@ -1,10 +1,10 @@
-const pdfParse = require('pdf-parse');
+const { extractPdf } = require('./pdf-text');
 const AppError = require('../../common/errors/AppError');
 const env = require('../../../config/env');
 const { normalizeText, detectSectionHeading } = require('./text.normalizer');
 
 /**
- * Parse a PDF buffer page-by-page using pdf-parse, enforcing page limits,
+ * Parse a PDF buffer page-by-page (pdf.js via ./pdf-text), enforcing page limits,
  * character limits, timeout, encryption detection, and scanned-PDF detection.
  */
 const parsePdfBuffer = async ({
@@ -14,7 +14,7 @@ const parsePdfBuffer = async ({
   maxPages = env.DOCUMENT_EXTRACTION_MAX_PAGES,
   maxCharacters = env.DOCUMENT_EXTRACTION_MAX_CHARACTERS,
   timeoutMs = env.DOCUMENT_EXTRACTION_TIMEOUT_MS,
-  pdfParseFn = pdfParse,
+  pdfParseFn = extractPdf,
 }) => {
   if (!buffer || buffer.length === 0) {
     throw new AppError(400, 'PDF document is empty', 'EMPTY_DOCUMENT');
